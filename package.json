@@ -1,0 +1,50 @@
+{
+  "name": "better-claude",
+  "productName": "Better Claude",
+  "version": "1.4.0",
+  "description": "Launcher for Claude Code: pick a project and a model, and start with a prompt profile tuned to that model.",
+  "keywords": [
+    "claude",
+    "claude-code",
+    "cli",
+    "launcher",
+    "prompt",
+    "windows"
+  ],
+  "homepage": "https://github.com/marxi826/better-claude#readme",
+  "bugs": "https://github.com/marxi826/better-claude/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/marxi826/better-claude.git"
+  },
+  "license": "MIT",
+  "author": "marxi826",
+  "private": true,
+  "main": "src/main.js",
+  "bin": {
+    "bcc": "src/cli.js",
+    "better-claude-cli": "src/cli.js"
+  },
+  "files": [
+    "src",
+    "assets",
+    "scripts"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "os": [
+    "win32"
+  ],
+  "scripts": {
+    "start": "electron .",
+    "cli": "node src/cli.js",
+    "test": "node --test \"test/*.test.js\"",
+    "install-app": "node scripts/install.js",
+    "remove-app": "node scripts/install.js --remove",
+    "icon": "node scripts/make-icon.js"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0"
+  }
+}

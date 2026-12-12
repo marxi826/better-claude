@@ -1,0 +1,84 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const P = require('../src/profiles');
+
+test('every model composes a non-empty prompt in both modes', () => {
+  for (const m of P.MODELS) for (const mode of Object.keys(P.MODES)) {
+    const text = P.composePrompt({ modelKey: m.key, mode });
+    assert.ok(text.length > 500, m.key + ' ' + mode + ' prompt is too short');
+  }
+});
+
+test('Fable gets the ownership sentence and the Finishing work block word for word', () => {
+  const text = P.composePrompt({ modelKey: 'fable' });
+  assert.ok(text.includes('You are the owner and long-term maintainer of this codebase, and its design is up to you.'));
+  assert.ok(text.includes('# Finishing work\nPlease avoid stopping while you still owe work the user asked for. Be persistent and do not stop unless needed.'));
+  assert.ok(text.includes('This does not override the need for confirmation on risky or destructive actions.'));
+});
+
+test('Fable-only blocks never reach other models', () => {
+  for (const key of ['opus', 'sonnet', 'haiku']) {
+    const text = P.composePrompt({ modelKey: key, mode: 'autonomous' });
+    assert.ok(!text.includes('owner and long-term maintainer'), key + ' got the Fable ownership line');
+    assert.ok(!text.includes('# Finishing work'), key + ' got the Fable finishing block');
+    assert.ok(!text.includes('ASD-STE100'), key + ' got the Fable writing block');
+  }
+});
+
+test('Opus unattended block is only on in autonomous mode', () => {
+  assert.ok(!P.composePrompt({ modelKey: 'opus', mode: 'interactive' }).includes('A standing instruction from the user'));
+  assert.ok(P.composePrompt({ modelKey: 'opus', mode: 'autonomous' }).includes('A standing instruction from the user'));
+});
+
+test('Sonnet and Haiku get the real-verification paragraph', () => {
+  for (const key of ['sonnet', 'haiku']) assert.ok(P.composePrompt({ modelKey: key }).includes('run a real check that exercises the change'));
+  assert.ok(!P.composePrompt({ modelKey: 'fable' }).includes('run a real check that exercises the change'));
+});
+
+test('overrides switch blocks on and off', () => {
+  const off = P.composePrompt({ modelKey: 'fable', overrides: { 'fable-ownership': false } });
+  assert.ok(!off.includes('owner and long-term maintainer'));
+  const on = P.composePrompt({ modelKey: 'fable', overrides: { 'fable-subagents': true } });
+  assert.ok(on.includes('Each subagent adds a fresh context'));
+});
+
+test('custom text is appended last, model text before global text', () => {
+  const t = P.composePrompt({ modelKey: 'opus', custom: 'MODEL-EXTRA', globalCustom: 'GLOBAL-EXTRA' });
+  assert.ok(t.endsWith('GLOBAL-EXTRA\n\nMODEL-EXTRA') || t.endsWith('MODEL-EXTRA'));
+  assert.ok(t.indexOf('GLOBAL-EXTRA') < t.indexOf('MODEL-EXTRA'));
+});
+
+test('module ids are unique and every module has a source and a known model', () => {
+  const ids = new Set();
+  const keys = new Set(P.MODELS.map((m) => m.key));
+  for (const m of P.MODULES) {
+    assert.ok(!ids.has(m.id), 'duplicate id ' + m.id);
+    ids.add(m.id);
+    assert.match(m.source, /^https:\/\//);
+    assert.ok(['verbatim', 'adapted'].includes(m.origin));
+    for (const k of m.models) assert.ok(keys.has(k), m.id + ' names unknown model ' + k);
+  }
+});
+
+test('blocks do not contradict each other (found by /doctor prompt-audit)', () => {
+  for (const m of P.MODELS) for (const mode of Object.keys(P.MODES)) {
+    const t = P.composePrompt({ modelKey: m.key, mode });
+    assert.ok(!/extendable/.test(t), 'asks for extendable code and against future-proofing');
+    assert.ok(!/Do not create helper scripts/.test(t), 'bans helper scripts and asks to clean them up');
+    assert.ok(/deleting files you did not create/.test(t), 'needs approval to delete its own temporary files');
+  }
+});
+
+test('the Opus unattended block is the very last text, as its guide asks', () => {
+  const t = P.composePrompt({ modelKey: 'opus', mode: 'autonomous', custom: 'MINE', globalCustom: 'ALL' });
+  assert.ok(t.indexOf('MINE') < t.indexOf('A standing instruction from the user'));
+  assert.ok(t.endsWith('confirmation on risky or destructive actions.'));
+});
+
+test('no shouting in default profiles (CRITICAL / IMPORTANT / MUST)', () => {
+  for (const m of P.MODELS) {
+    const t = P.composePrompt({ modelKey: m.key });
+    assert.ok(!/\b(CRITICAL|IMPORTANT|MUST)\b/.test(t), m.key + ' profile contains emphatic capitals');
+  }
+});

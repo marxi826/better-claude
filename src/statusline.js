@@ -1,0 +1,95 @@
+#!/usr/bin/env node
+'use strict';
+// Claude Code status line for Better Claude sessions.
+// Shows model, effort, how full the context window is, the folder, git branch and cost.
+// Claude Code pipes a JSON description of the session to stdin on every update.
+const fs = require('fs');
+const path = require('path');
+
+const ESC = '\x1b[';
+const c = {
+  reset: ESC + '0m', dim: ESC + '2m', bold: ESC + '1m',
+  green: ESC + '38;2;126;217;166m', yellow: ESC + '38;2;240;200;95m', red: ESC + '38;2;248;113;113m',
+  gray: ESC + '38;2;140;135;130m', text: ESC + '38;2;220;215;210m', accent: ESC + '38;2;217;119;87m',
+};
+
+function fmtTokens(n) {
+  if (n == null || isNaN(n)) return '?';
+  if (n >= 1e6) return (n / 1e6).toFixed(n % 1e6 === 0 ? 0 : 1) + 'M';
+  if (n >= 1e3) return Math.round(n / 1e3) + 'k';
+  return String(n);
+}
+
+function gitBranch(dir) {
+  let cur = dir;
+  for (let i = 0; i < 40 && cur; i++) {
+    try {
+      const txt = fs.readFileSync(path.join(cur, '.git', 'HEAD'), 'utf8').trim();
+      const m = txt.match(/^ref: refs\/heads\/(.+)$/);
+      return m ? m[1] : txt.slice(0, 7);
+    } catch { /* keep walking */ }
+    const up = path.dirname(cur);
+    if (up === cur) break;
+    cur = up;
+  }
+  return null;
+}
+
+// Returns { used, size, pct } for the context window, or null when unknown.
+function contextUsage(d) {
+  const cw = d.context_window || {};
+  const size = Number(cw.context_window_size) || null;
+  const cu = cw.current_usage;
+  if (cu && size) {
+    const used = (cu.input_tokens || 0) + (cu.cache_creation_input_tokens || 0) + (cu.cache_read_input_tokens || 0);
+    return { used, size, pct: Math.min(100, (used * 100) / size) };
+  }
+  if (typeof cw.used_percentage === 'number') {
+    return { used: size ? Math.round((cw.used_percentage * size) / 100) : null, size, pct: cw.used_percentage };
+  }
+  return null;
+}
+
+function bar(pct, width = 12) {
+  const filled = Math.round((pct / 100) * width);
+  return '\u2588'.repeat(filled) + c.gray + '\u2591'.repeat(Math.max(0, width - filled));
+}
+
+function render(d) {
+  const sep = c.gray + '  \u2502  ' + c.reset;
+  const out = [];
+  const model = (d.model && d.model.display_name) || process.env.BETTER_CLAUDE_MODEL || 'Claude';
+  const effort = (d.effort && d.effort.level) || '';
+  out.push(c.accent + '\u25c6 ' + c.bold + c.text + model + c.reset + (effort ? c.gray + ' \u00b7 ' + effort + c.reset : ''));
+
+  const ctx = contextUsage(d);
+  if (ctx) {
+    const color = ctx.pct >= 80 ? c.red : ctx.pct >= 55 ? c.yellow : c.green;
+    const pct = ctx.pct < 1 && ctx.pct > 0 ? '<1' : String(Math.round(ctx.pct));
+    out.push(c.gray + 'context ' + color + bar(ctx.pct) + c.reset + ' ' + color + c.bold + pct + '%' + c.reset +
+      c.gray + ' ' + fmtTokens(ctx.used) + '/' + fmtTokens(ctx.size) + c.reset);
+  } else {
+    out.push(c.gray + 'context ' + bar(0) + c.reset + c.gray + ' waiting for first reply' + c.reset);
+  }
+
+  const dir = (d.workspace && (d.workspace.current_dir || d.workspace.project_dir)) || d.cwd || process.cwd();
+  const branch = gitBranch(dir);
+  out.push(c.text + path.basename(dir) + c.reset + (branch ? c.gray + ' (' + branch + ')' + c.reset : ''));
+
+  const cost = d.cost && d.cost.total_cost_usd;
+  if (typeof cost === 'number' && cost > 0) out.push(c.gray + '$' + cost.toFixed(2) + c.reset);
+  return out.join(sep);
+}
+
+module.exports = { render, contextUsage, fmtTokens };
+
+if (require.main === module) {
+  let input = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => { input += chunk; });
+  process.stdin.on('end', () => {
+    let data = {};
+    try { data = JSON.parse(input || '{}'); } catch { /* render with defaults */ }
+    try { process.stdout.write(render(data)); } catch (e) { process.stdout.write('better-claude status line error: ' + e.message); }
+  });
+}
