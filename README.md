@@ -23,11 +23,12 @@ with a prompt profile tuned to that model.
 You need Windows 10 or 11, [Node.js](https://nodejs.org) 20 or later, git, and [Claude Code](https://code.claude.com/docs/en/setup), signed in.
 
 ```
-npm install -g github:marxi826/better-claude
+npm install -g --allow-git=root github:marxi826/better-claude
 bcc
 ```
 
-That installs the console version: about 110 KB, no dependencies.
+That installs the console version: about 110 KB, no dependencies. `--allow-git=root` is for npm 12, which blocks packages from GitHub unless you
+allow them. It counts only for this one command, and older npm versions accept it too.
 
 ### Let Claude Code install it
 
@@ -42,7 +43,7 @@ Install Better Claude from https://github.com/marxi826/better-claude on this com
 
 1. Check the requirements: Windows, `node --version` is 20 or later, and `git --version` and `claude --version` work. If something is missing,
    tell the user what it is and ask before you install it.
-2. Install the console version: `npm install -g github:marxi826/better-claude`
+2. Install the console version: `npm install -g --allow-git=root github:marxi826/better-claude`
 3. Check it: `bcc --version` prints a version number. In PowerShell use `bcc.cmd --version` if it says that running scripts is disabled.
    If `bcc` is not found, the folder from `npm prefix -g` is not on PATH, or the terminal was opened before Node.js was installed.
 4. Do not start `bcc` without options yourself. It is an interactive screen for the user.
@@ -68,7 +69,7 @@ The app runs from this folder, so keep it.
 
 | | Console version | Window app |
 |---|---|---|
-| Update | `npm install -g github:marxi826/better-claude` | `git pull`, `npm install`, `npm run install-app` |
+| Update | `npm install -g --allow-git=root github:marxi826/better-claude` | `git pull`, `npm install`, `npm run install-app` |
 | Remove | `npm uninstall -g better-claude` | `npm run remove-app`, then delete the folder |
 
 Settings are in `%APPDATA%\Better Claude`. Delete that folder to remove them too.
@@ -77,6 +78,7 @@ Settings are in `%APPDATA%\Better Claude`. Delete that folder to remove them too
 
 - **PowerShell says "running scripts is disabled on this system":** type `bcc.cmd` instead, or allow local scripts once with
   `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+- **npm says "Fetching packages of type git have been disabled":** the `--allow-git=root` part is missing from the command.
 - **`bcc` is not found:** open a new terminal. If that does not help, add the folder that `npm prefix -g` prints to your PATH.
 - **"Claude Code was not found on PATH":** install Claude Code and check that `claude` works in the same terminal. A specific program can be set
   with the environment variable `BETTER_CLAUDE_CLAUDE`.
