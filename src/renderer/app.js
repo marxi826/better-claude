@@ -79,18 +79,23 @@ const model = (key) => P.MODELS.find((m) => m.key === key) || P.MODELS[1];
 const effortFor = (key) => (S.config.effort || {})[key] || 'auto';
 const overridesFor = (key) => (S.config.overrides || {})[key] || {};
 
-// What the Launch view uses: the automatic setup while there is one (for this session only),
-// otherwise the user's own settings. S.auto: Automatic is selected. S.plan: what Haiku returned;
-// with Automatic off it is only a prompt.
+// What the Launch view uses: what Haiku set for this session (S.plan), otherwise the user's own
+// settings. Haiku sets the mode, style and blocks; with Automatic (S.auto) also the rest.
+const TUNED = ['mode', 'style', 'overrides'];
 const autoPlan = () => !!(S.plan && S.auto);
-const pick = (name) => (autoPlan() ? S.plan[name] : S.config[name]);
+const fromPlan = (name) => !!S.plan && (S.auto || TUNED.includes(name));
+const pick = (name) => (fromPlan(name) ? S.plan[name] : S.config[name]);
 const currentModel = () => model(pick('model'));
 const currentStyle = () => P.styleFor(currentModel().key, pick('style'));
 const currentEffort = () => (autoPlan() ? S.plan.effort : effortFor(currentModel().key));
-const currentOverrides = () => (autoPlan() ? S.plan.overrides : overridesFor(currentModel().key));
+const currentOverrides = () => (S.plan ? S.plan.overrides : overridesFor(currentModel().key));
 const currentPrompt = () => (S.plan ? (S.plan.ownWords ? S.plan.request : S.plan.prompt) : '');
-// Changes by hand are saved, changes to an automatic setup are not.
-function setOption(patch) { if (autoPlan()) Object.assign(S.plan, patch); else save(patch); }
+// Changes by hand are saved, except to what Haiku set for this session.
+function setOption(patch) {
+  const own = {};
+  for (const [k, v] of Object.entries(patch)) (fromPlan(k) ? S.plan : own)[k] = v;
+  if (Object.keys(own).length) save(own);
+}
 
 function composed(key, { mode = S.config.mode, style = S.config.style, overrides = overridesFor(key) } = {}) {
   return P.composePrompt({
@@ -316,6 +321,12 @@ function setAuto(on) {
   if (on && $('#task-text')) $('#task-text').focus();
 }
 
+// The user's own setup, which Haiku starts from when they chose the model.
+function ownSetup() {
+  const { model: key, mode, style } = S.config;
+  return { model: key, mode, style: P.styleFor(key, style), overrides: overridesFor(key), fixed: [] };
+}
+
 async function runAssist(input = {}) {
   const task = S.task;
   if (!task.text.trim()) { $('#task-text').focus(); return; }
@@ -325,7 +336,7 @@ async function runAssist(input = {}) {
   task.change = input.change || '';
   renderMain();
   try {
-    const { questions, plan } = await bc.assist({ project: S.selected, request: task.text, promptOnly: !S.auto, ...input });
+    const { questions, plan } = await bc.assist({ project: S.selected, request: task.text, ...(S.auto ? {} : { own: ownSetup() }), ...input });
     if (S.task !== task || task.phase !== 'busy') return;
     if (questions.length) Object.assign(task, { phase: 'quiz', questions, answers: questions.map(() => ''), guess: plan });
     else usePlan(plan);
@@ -355,7 +366,7 @@ function taskCard() {
   const t = S.task;
   const spark = GLYPH.haiku;
   if (t.phase === 'busy') {
-    return '<div class="card task"><div class="task-busy"><span class="spinner"></span><div class="set-text"><b>' + (!S.auto ? 'Haiku is writing the prompt' : t.change ? 'Haiku is changing the setup' : 'Haiku is choosing the setup') + '</b> <span class="faint" id="task-secs"></span>' +
+    return '<div class="card task"><div class="task-busy"><span class="spinner"></span><div class="set-text"><b>' + (t.change ? 'Haiku is changing the setup' : S.auto ? 'Haiku is choosing the setup' : 'Haiku is tuning the prompt and profile') + '</b> <span class="faint" id="task-secs"></span>' +
       '<div class="muted task-quote">' + esc(t.change || t.text) + '</div></div><button class="btn" id="task-cancel">Cancel</button></div></div>';
   }
   if (t.phase === 'quiz') {
@@ -367,27 +378,32 @@ function taskCard() {
   }
   if (t.phase === 'plan') {
     const p = S.plan;
-    const style = P.styleFor(p.model, p.style);
-    const on = P.modulesFor(p.model).filter((b) => P.isEnabled(b, p.model, p.mode, p.overrides, style));
-    const off = P.modulesFor(p.model).filter((b) => p.overrides[b.id] === false);
-    const m = model(p.model);
+    const m = currentModel();
+    const style = currentStyle();
+    const codeMode = pick('codeMode');
+    const mods = P.modulesFor(m.key);
+    const isOn = (b) => P.isEnabled(b, m.key, p.mode, p.overrides, style);
+    const standard = (b) => P.defaultOn(b, m.key, p.mode, style);
     const chip = (text) => '<span class="chip">' + text + '</span>';
-    const setup = chip('<span class="dot" style="background:' + m.accent + '"></span>' + esc(m.name)) + chip('effort ' + esc(p.effort)) + chip(esc(P.STYLES[style].label)) + chip(esc(p.mode)) +
-      chip('code mode ' + (p.codeMode === 'auto' ? 'auto (' + (S.userCodeMode === 'on' ? 'on' : 'off') + ')' : p.codeMode));
-    const names = on.map((b) => esc(b.title) + (b.id in p.overrides ? ' (added)' : '')).concat(off.map((b) => esc(b.title) + ' (off)')).join(' \u00b7 ');
+    // With your own model, a style or mode that Haiku changed says what yours is.
+    const yours = (now, own) => esc(now) + (S.auto || now === own ? '' : ' <span class="faint">yours: ' + esc(own) + '</span>');
+    const setup = chip('<span class="dot" style="background:' + m.accent + '"></span>' + esc(m.name)) + chip('effort ' + esc(currentEffort())) +
+      chip(yours(P.STYLES[style].label, P.STYLES[P.styleFor(m.key, S.config.style)].label)) + chip(yours(p.mode, S.config.mode)) +
+      chip('code mode ' + (codeMode === 'auto' ? 'auto (' + (S.userCodeMode === 'on' ? 'on' : 'off') + ')' : codeMode));
+    const names = mods.filter(isOn).map((b) => esc(b.title) + (standard(b) ? '' : ' (added)')).concat(mods.filter((b) => standard(b) && !isOn(b)).map((b) => esc(b.title) + ' (off)')).join(' \u00b7 ');
     return '<div class="card task planned"><div class="card-head"><div class="card-title">' + spark + 'Ready to start</div><button class="link" id="plan-drop">Start over</button></div>' +
       '<textarea class="input" id="plan-prompt" spellcheck="false">' + esc(currentPrompt()) + '</textarea>' +
-      (!S.auto ? '<div class="task-why muted">Your own setup below stays as it is. Haiku only wrote the prompt.</div>' : '<div class="chips">' + setup + '</div>' +
+      '<div class="chips">' + setup + '</div>' +
       '<div class="task-why"><b>Profile</b> <span class="muted">' + names + '</span></div>' +
-      (p.reason ? '<div class="task-why"><b>Why</b> <span class="muted">' + esc(p.reason) + '</span></div>' : '')) +
-      '<div class="task-actions"><input class="input" id="plan-change" placeholder="' + (S.auto ? 'Change something, for example: use xhigh, shorter prompt, add dark mode' : 'Change the prompt, for example: shorter, also add dark mode') + '"><button class="btn" id="plan-apply">Change</button>' +
+      (p.reason ? '<div class="task-why"><b>Why</b> <span class="muted">' + esc(p.reason) + '</span></div>' : '') +
+      '<div class="task-actions"><input class="input" id="plan-change" placeholder="Change something, for example: ' + (S.auto ? 'use xhigh' : 'normal style') + ', shorter prompt, add dark mode"><button class="btn" id="plan-apply">Change</button>' +
       '<button class="btn" id="plan-words">' + (p.ownWords ? 'Use Haiku\'s prompt' : 'Use my own words') + '</button></div></div>';
   }
-  if (!S.auto && !t.open) return '<button class="link task-open" id="task-open">Write the task here</button> <span class="faint" style="font-size:12.5px">optional, Haiku makes a clear prompt from it and your setup stays</span>';
+  if (!S.auto && !t.open) return '<button class="link task-open" id="task-open">Write the task here</button> <span class="faint" style="font-size:12.5px">optional, Haiku writes a clear prompt and tunes the profile for it</span>';
   return '<div class="card task"><div class="card-head"><div class="card-title">' + spark + 'What do you want to do?</div>' + (S.auto ? '' : '<button class="link" id="task-close">Close</button>') + '</div>' +
     '<textarea class="input" id="task-text" placeholder="Write it in your own words, for example: fix the login button, it does nothing when i click it">' + esc(t.text) + '</textarea>' +
-    '<div class="task-actions"><span class="muted" style="flex:1;font-size:12.5px">' + (S.auto ? 'Haiku 5.5 picks the model, effort and profile, and writes a clear prompt. You see everything before it starts.' : 'Haiku 5.5 only writes a clear prompt. Your model and setup stay.') + '</span>' +
-    '<button class="btn btn-primary" id="task-go"' + (S.env.claude ? '' : ' disabled') + '>' + (S.auto ? 'Set it up' : 'Write the prompt') + '<kbd>Ctrl \u21b5</kbd></button></div></div>';
+    '<div class="task-actions"><span class="muted" style="flex:1;font-size:12.5px">' + (S.auto ? 'Haiku 5.5 picks the model, effort and profile, and writes a clear prompt. You see everything before it starts.' : 'Haiku 5.5 writes a clear prompt and tunes the profile for it. Your model and effort stay.') + '</span>' +
+    '<button class="btn btn-primary" id="task-go"' + (S.env.claude ? '' : ' disabled') + '>Set it up<kbd>Ctrl \u21b5</kbd></button></div></div>';
 }
 
 function bindTask() {
@@ -588,7 +604,8 @@ function pickModel(key, style) {
     S.task.text = text;
   }
   const next = style || (key !== 'fable' && pick('style') === 'team' ? 'normal' : pick('style'));
-  setOption({ model: key, style: next, ...(autoPlan() && key !== S.plan.model ? { overrides: {} } : {}) });
+  // The blocks Haiku picked were for the other model.
+  setOption({ model: key, style: next, ...(S.plan && key !== currentModel().key ? { overrides: S.auto ? {} : overridesFor(key) } : {}) });
   S.promptModel = key;
   setAccent(model(key).accent);
   renderMain();
@@ -602,7 +619,7 @@ async function doLaunch() {
   const m = currentModel();
   try {
     const r = await bc.launch({ project: S.selected, model: m.key, effort: currentEffort(), mode: pick('mode'), style: currentStyle(), codeMode: pick('codeMode'),
-      session: S.plan ? 'new' : S.config.session || 'new', ...(S.plan ? { prompt: currentPrompt() } : {}), ...(autoPlan() ? { overrides: S.plan.overrides } : {}) });
+      session: S.plan ? 'new' : S.config.session || 'new', ...(S.plan ? { prompt: currentPrompt(), overrides: S.plan.overrides } : {}), ...(autoPlan() ? { auto: true } : {}) });
     S.projects = r.projects;
     renderSidebar();
     toast('Launched ' + m.name, r.title + ' opened in ' + (S.config.terminal === 'console' || !S.env.wt ? 'a console window' : 'Windows Terminal'));
@@ -724,6 +741,7 @@ function renderPrompts() {
       const next = { ...ov };
       if (now === P.defaultOn(mod, key, mode, style)) delete next[mod.id]; else next[mod.id] = now;
       save({ overrides: { ...S.config.overrides, [key]: next } });
+      if (S.plan && !S.auto && key === S.config.model) S.plan.overrides = { ...S.plan.overrides, [mod.id]: now }; // also for the session being prepared
       renderPrompts();
       const again = document.querySelector('.module[data-id="' + mod.id + '"]');
       if (again && modEl.classList.contains('open')) again.classList.add('open');

@@ -32,6 +32,62 @@ test('readPlan: keeps only block changes that apply, and never drops "confirm ri
   assert.ok(!A.SCHEMA.properties.blocks_off.items.enum.includes('general-reversibility'));
 });
 
+const OWN = { model: 'opus', mode: 'autonomous', style: 'normal', overrides: {}, fixed: [] };
+
+test('own model: Haiku tunes mode, style and blocks, and cannot pick a model, effort or code mode', () => {
+  const s = A.schemaFor(OWN);
+  assert.deepStrictEqual(s.required, ['questions', 'prompt', 'mode', 'style', 'blocks_on', 'blocks_off', 'reason']);
+  assert.deepStrictEqual(Object.keys(s.properties).sort(), [...s.required].sort());
+  const p = A.readPlan(raw({ model: 'sonnet', style: 'exact', mode: 'interactive', blocks_on: ['general-evidence'], blocks_off: ['opus-frontend'], reason: 'Small fix.' }), 'x', OWN);
+  assert.deepStrictEqual([p.model, p.style, p.mode, p.overrides, p.reason], ['opus', 'exact', 'interactive', { 'general-evidence': true, 'opus-frontend': false }, 'Small fix.']);
+  assert.deepStrictEqual([A.readPlan({}, 'x', OWN).mode, A.readPlan({}, 'x', { ...OWN, style: 'exact' }).style], ['autonomous', 'exact'], 'the fallback is the user\'s own setup');
+});
+
+test('own model: the team style is offered only when the model is Fable', () => {
+  assert.ok(!A.schemaFor(OWN).properties.style.enum.includes('team'));
+  const p = A.readPlan(raw({ style: 'team' }), 'x', OWN);
+  assert.deepStrictEqual([p.model, p.style], ['opus', 'normal']);
+  const fable = A.readPlan(raw({ style: 'team' }), 'x', { ...OWN, model: 'fable' });
+  assert.deepStrictEqual([fable.model, fable.style], ['fable', 'team']);
+});
+
+test('own model: blocks switched by hand stay, until the user asks for a change', () => {
+  const own = { ...OWN, overrides: { 'opus-frontend': false, 'opus-scope': true } };
+  const answer = raw({ blocks_on: ['opus-frontend', 'general-evidence'], blocks_off: ['opus-scope'] });
+  assert.ok(!A.schemaFor(own).properties.blocks_on.items.enum.includes('opus-frontend'));
+  assert.deepStrictEqual(A.readPlan(answer, 'x', own).overrides, { 'opus-frontend': false, 'opus-scope': true, 'general-evidence': true });
+  assert.ok(A.schemaFor(own, 'frontend block on').properties.blocks_on.items.enum.includes('opus-frontend'));
+  assert.deepStrictEqual(A.readPlan(answer, 'x', own, 'frontend block on').overrides, { 'general-evidence': true });
+});
+
+test('own model: a mode or style given on the command line is not changed', () => {
+  const own = { ...OWN, style: 'exact', fixed: ['style', 'mode'] };
+  const p = A.readPlan(raw({ style: 'normal', mode: 'interactive' }), 'x', own);
+  assert.deepStrictEqual([p.style, p.mode], ['exact', 'autonomous']);
+  assert.strictEqual(A.readPlan(raw({ style: 'normal' }), 'x', own, 'normal style please').style, 'normal');
+});
+
+test('blocks that belong to a style come only with that style', () => {
+  // Alone they contradict the rest: exact scope against code ownership, a team lead without a team.
+  const p = A.readPlan(raw({ blocks_on: ['general-exact-scope', 'general-overengineering', 'fable-team-lead', 'general-evidence'] }), 'x', { ...OWN, model: 'fable' });
+  assert.deepStrictEqual(p.overrides, { 'general-evidence': true });
+  assert.deepStrictEqual(A.readPlan(raw({ model: 'fable', blocks_on: ['general-exact-scope'] }), 'x').overrides, {});
+});
+
+test('the instructions say which blocks are on from the start', () => {
+  const line = (id) => A.INSTRUCTIONS.split('\n').find((l) => l.startsWith('- ' + id + ' '));
+  assert.match(line('fable-ownership'), /\(fable; on, but off in the exact style\)/);
+  assert.match(line('fable-finishing'), /\(fable; on\)/);
+  assert.match(line('opus-unattended'), /\(opus; on in autonomous mode\)/);
+  assert.match(line('general-evidence'), /\(all models; off\)/);
+});
+
+test('own model: Haiku sees the setup it starts from', () => {
+  const text = A.buildInput({ facts: 'f', request: 'r', own: { ...OWN, overrides: { 'opus-frontend': false, 'opus-scope': true } } });
+  assert.ok(text.includes('<own>\n{"model":"opus","mode":"autonomous","style":"normal","switched_on_by_hand":["opus-scope"],"switched_off_by_hand":["opus-frontend"]}\n</own>'));
+  assert.ok(!A.buildInput({ facts: 'f', request: 'r' }).includes('<own>'));
+});
+
 test('readQuestions: at most three, at most four answers, no empty ones', () => {
   const q = A.readQuestions({ questions: [{ question: ' A? ', options: ['1', '2', '3', '4', '5', ''] }, { question: '' }, null, { question: 'B?' }, { question: 'C?', options: [] }, { question: 'D?', options: [] }] });
   assert.deepStrictEqual(q.map((x) => x.question), ['A?', 'B?', 'C?']);
@@ -64,6 +120,12 @@ test('ask: sends the request on stdin, without tools or saved sessions, and read
   assert.strictEqual(r.questions.length, 1);
   const again = await A.ask({ claude, workDir: dir, facts: 'Folder: x', request: 'say "hi" & 100%', answers: [{ question: 'Q?', answer: 'a' }] }).done;
   assert.deepStrictEqual(again.questions, [], 'never asks twice');
+});
+
+test('ask: with the user\'s own model, the answer format and the plan follow it', async () => {
+  const claude = fakeClaude('own', "const s=JSON.parse(args[args.indexOf('--json-schema')+1]);console.log(JSON.stringify({structured_output:{questions:[],prompt:'has model: '+('model' in s.properties)+', own: '+/<own>/.test(i),mode:'interactive',style:'exact',blocks_on:[],blocks_off:[],reason:'r'}}));");
+  const { plan } = await A.ask({ claude, workDir: dir, facts: '', request: 'x', own: OWN }).done;
+  assert.deepStrictEqual([plan.prompt, plan.model, plan.style], ['has model: false, own: true', 'opus', 'exact']);
 });
 
 test('ask: a refusal, an error and a cancel are reported in plain words', async () => {

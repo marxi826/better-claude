@@ -7,8 +7,8 @@ with a prompt profile tuned to that model.
 
 - **Every model gets its own profile.** Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5 each get the prompt blocks that Anthropic's
   guides recommend for them, added to Claude Code's own system prompt. You can switch every block on or off.
-- **Automatic, if you want it.** Write what you want in your own words. Haiku picks the model and setup, writes a clear prompt,
-  and shows you everything before it starts.
+- **Tuned for the task, if you want it.** Write what you want in your own words. Haiku adjusts the profile of your model for it, writes a
+  clear prompt, and shows you everything before it starts. With Automatic it also picks the model.
 - **Styles:** do exactly this task and nothing more, or let Fable plan while Opus writes the code.
 - **A context bar** in Claude Code's status line: how full the context window is, plus model, effort, branch and cost.
 - **Two versions with the same settings:** `bcc` in the terminal, and a window app.
@@ -90,8 +90,8 @@ Settings are in `%APPDATA%\Better Claude`. Delete that folder to remove them too
 ```
 bcc                      pick the project and model in the UI
 bcc .                    this folder; then pick the model (a remembered model goes straight to launch)
-bcc . -t "fix the login"  Haiku writes the prompt, your setup stays; you approve it
-bcc . -a                 automatic: say what you want, Haiku picks the setup too
+bcc . -t "fix the login"  Haiku writes the prompt and tunes the profile; you approve it
+bcc . -a                 automatic: say what you want, Haiku picks the model too
 bcc . -m fable -e high   preselect model and effort (also --style, --code, --mode)
 bcc . -m opus -y         launch right away, no UI
 bcc . --dry-run          print the Claude Code command and exit
@@ -112,20 +112,25 @@ Keyboard: `Ctrl+Enter` launch · `1`–`4` pick a model · `Ctrl+K` search proje
 
 ## Your model, or Automatic
 
-![Automatic](docs/automatic.png)
-
 **By default you choose the model**, and every other setting is yours too. Better Claude remembers the model per project.
 
-**Automatic** is the fifth choice next to the models (key `5`, `/auto`, or `bcc . -a`). It is never the default and is not remembered.
-You write what you want in your own words. Claude Haiku 5.5 then
+**Your model, tuned for the task:** open the Prompt row (`/prompt`, `bcc . -t "..."`, "Write the task here" in the window app) and write what you want
+in your own words. Claude Haiku 5.5 then
 
 1. asks up to three short questions, but only when the answer changes what gets built;
-2. picks the model, effort, mode, style, code mode and profile blocks, for this one session;
+2. tunes the profile for this one task: the style, the mode and the prompt blocks. For example, a small fix gets the "Exact task" style, and a review gets
+   the block "Questions get answers, not fixes";
 3. writes the prompt in short, simple sentences (the spirit of ASD-STE100), as you would write it, and adds nothing you did not say;
-4. shows all of it. Enter starts the session. You can also type a change ("use xhigh", "shorter prompt"), change the setup yourself, or use your own words as the prompt.
+4. shows all of it, with the reason and your own setting next to each style or mode it changed. Enter starts the session. You can also type a change
+   ("normal style", "shorter prompt"), change the setup yourself, or use your own words as the prompt.
 
-**Only the prompt:** the Prompt row (`/prompt`, `bcc . -t "..."`, "Write the task here" in the window app) lets Haiku write just the prompt. Your model and
-setup stay as they are.
+Your model, effort and code mode stay as they are. So do blocks you switched by hand, and a `--style` or `--mode` on the command line, unless you ask for
+a change on the review screen. The tuning is for this session only; your saved profile does not change.
+
+![Automatic](docs/automatic.png)
+
+**Automatic** is the fifth choice next to the models (key `5`, `/auto`, or `bcc . -a`). It is never the default and is not remembered.
+It works the same way, but Haiku also picks the model, effort and code mode, and it starts from the standard profile, not from your own.
 
 One call takes about 5 to 10 seconds and uses your Claude Code login, without tools, plugins or hooks. Haiku sees your text, the folder name, the names
 in the top folder (never `.env` files), the number of source files and the npm package names, but no file contents. The block "Confirm risky actions"

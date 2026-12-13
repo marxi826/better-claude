@@ -8,8 +8,8 @@
 //   bcc                     pick everything in the UI
 //   bcc .                   this folder, then pick the model
 //   bcc . -m fable -y       launch straight away
-//   bcc . -t "fix login"    Haiku writes the prompt, your setup stays; you approve it
-//   bcc . -a                automatic: say what you want, Haiku picks the setup too
+//   bcc . -t "fix login"    Haiku writes the prompt and tunes the profile; you approve it
+//   bcc . -a                automatic: say what you want, Haiku picks the model too
 //   bcc audit               Anthropic's prompt audit for this folder
 //   bcc --help              all options
 const fs = require('fs');
@@ -124,7 +124,7 @@ const DECIDE = 'Decide for me';
 
 const COMMANDS = [
   { name: 'auto', desc: 'Automatic: say what you want, Haiku picks the model and setup' },
-  { name: 'prompt', desc: 'Haiku writes the prompt, your model and setup stay' },
+  { name: 'prompt', desc: 'Haiku writes the prompt and tunes the profile, your model stays' },
   { name: 'model', args: 'fable | opus | sonnet | haiku', desc: 'Choose the model' },
   { name: 'effort', args: 'auto | low | medium | high | xhigh | max', desc: 'Set the effort level' },
   { name: 'mode', args: 'interactive | autonomous', desc: 'Switch the prompt mode' },
@@ -169,7 +169,8 @@ function createState({ config, env = {}, userEffort = {}, projects = [], cwd = p
     request: '',  // what the user asked for, in their own words
     job: null,    // running Haiku call: { input, from, started, cancel }
     quiz: null,   // { questions, answers, plan }
-    auto: false,  // Automatic was chosen: Haiku picks the setup. Otherwise it only writes the prompt
+    auto: false,  // Automatic was chosen: Haiku also picks the model, effort and code mode
+    fixed: [],    // 'mode' and 'style' when given on the command line: Haiku leaves them alone
     plan: null,   // what the assistant returned, for this session only; see applyPlan()
     pasting: false,
     session: 'new',
@@ -183,8 +184,8 @@ function createState({ config, env = {}, userEffort = {}, projects = [], cwd = p
 }
 
 const effortOf = (S) => S.effort[S.model] || 'auto';
-const autoPlan = (S) => !!(S.plan && S.plan.auto); // the setup is Haiku's, not the user's
-const overridesOf = (S) => (autoPlan(S) ? S.plan.overrides : (S.cfg.overrides || {})[S.model] || {});
+const ownOverrides = (S, key = S.model) => (S.cfg.overrides || {})[key] || {};
+const overridesOf = (S) => (S.plan ? S.plan.overrides : ownOverrides(S));
 const styleOf = (S) => P.styleFor(S.model, S.style);
 const enabledBlocks = (S) => P.modulesFor(S.model).filter((x) => P.isEnabled(x, S.model, S.mode, overridesOf(S), styleOf(S)));
 const codeModeText = (S) => (S.codeMode === 'auto' ? 'auto (' + (S.userCodeMode === 'on' ? 'on' : 'off') + ')' : S.codeMode);
@@ -201,8 +202,11 @@ function save(S, patch) {
   Object.assign(S.cfg, patch);
   if (S.actions.save) S.actions.save(patch);
 }
-// Settings chosen by hand are remembered. Changes to an automatic setup are not.
-function keep(S, patch) { if (!autoPlan(S)) save(S, patch); }
+// Settings chosen by hand are remembered, except the ones Haiku set for this session (plan.before).
+function keep(S, patch) {
+  const own = Object.entries(patch).filter(([k]) => !(S.plan && k in S.plan.before));
+  if (own.length) save(S, Object.fromEntries(own));
+}
 function say(S, text, kind = 'info') { S.message = { text, kind }; }
 
 function go(S, screen) {
@@ -222,7 +226,7 @@ function goBack(S) {
 }
 
 function setModel(S, key) {
-  if (autoPlan(S) && key !== S.model) S.plan.overrides = {}; // they were picked for the other model
+  if (S.plan && key !== S.model) S.plan.overrides = S.plan.auto ? {} : ownOverrides(S, key); // Haiku's were for the other model
   S.model = key;
   S.sel.model = P.MODELS.findIndex((m) => m.key === key);
   if (S.style === 'team' && key !== 'fable') S.style = 'normal'; // only Fable leads a team
@@ -253,8 +257,8 @@ function selectProject(S, p) {
   return true;
 }
 
-// Opens the "what do you want" screen. auto: Haiku picks the whole setup. Otherwise it only
-// writes the prompt, and the model and everything else stay as the user chose them.
+// Opens the "what do you want" screen. Haiku writes the prompt and tunes the profile (mode,
+// style, blocks). auto: it also picks the model, effort and code mode.
 function openAsk(S, auto) {
   if (!S.project) return say(S, 'Choose a project first.', 'err');
   dropPlan(S);
@@ -266,6 +270,12 @@ function openAsk(S, auto) {
 }
 
 // ---------------------------------------------------------------- assistant
+// The user's own setup, which Haiku starts from when they chose the model.
+function ownSetup(S) {
+  const { mode, style } = S.plan ? S.plan.before : S;
+  return { model: S.model, mode, style: P.styleFor(S.model, style), overrides: ownOverrides(S), fixed: S.fixed };
+}
+
 // Sends the request to Haiku. The answer is either questions or a finished setup.
 function startAssist(S, input) {
   if (!S.env.claude) return say(S, 'Claude Code was not found on PATH.', 'err');
@@ -282,7 +292,7 @@ function startAssist(S, input) {
     redraw(S);
   };
   try {
-    const call = S.actions.assist({ project: S.project, request: S.request, promptOnly: !S.auto, ...input });
+    const call = S.actions.assist({ project: S.project, request: S.request, ...(S.auto ? {} : { own: ownSetup(S) }), ...input });
     job.cancel = call.cancel;
     return call.done.then(({ questions, plan }) => {
       if (S.job !== job) return; // cancelled
@@ -316,19 +326,20 @@ function answer(S, text) {
   else startAssist(S, { answers: q.answers });
 }
 
-// Shows the result for review. An automatic setup replaces the user's own settings until it
-// is dropped; otherwise only the prompt is taken over.
+// Shows the result for review. What Haiku set replaces the user's own settings until the plan
+// is dropped; "before" holds those settings.
 function applyPlan(S, plan) {
+  const before = S.plan ? S.plan.before
+    : { mode: S.mode, style: S.style, ...(S.auto ? { model: S.model, effort: S.effort, codeMode: S.codeMode } : {}) };
+  S.plan = { auto: S.auto, prompt: plan.prompt, reason: plan.reason, overrides: plan.overrides, ownWords: false, before };
+  S.mode = plan.mode;
+  S.style = plan.style;
   if (S.auto) {
-    const before = S.plan ? S.plan.before : { model: S.model, effort: S.effort, mode: S.mode, style: S.style, codeMode: S.codeMode };
-    S.plan = { auto: true, prompt: plan.prompt, reason: plan.reason, overrides: plan.overrides, ownWords: false, before };
     S.model = plan.model;
     S.sel.model = P.MODELS.findIndex((m) => m.key === plan.model);
     S.effort = { ...before.effort, [plan.model]: plan.effort };
-    S.mode = plan.mode;
-    S.style = plan.style;
     S.codeMode = plan.codeMode;
-  } else S.plan = { auto: false, prompt: plan.prompt, reason: '', overrides: {}, ownWords: false };
+  }
   S.session = 'new';
   S.quiz = null;
   if (S.back[S.back.length - 1] !== 'ask') S.back.push('ask');
@@ -339,9 +350,11 @@ function applyPlan(S, plan) {
 
 function dropPlan(S) {
   if (!S.plan) return;
-  if (S.plan.auto) Object.assign(S, S.plan.before);
-  S.sel.model = P.MODELS.findIndex((m) => m.key === S.model);
+  const { auto, before } = S.plan;
   S.plan = null;
+  if (!auto && S.style !== before.style) setStyle(S, before.style); // also back from Fable after choosing the team by hand
+  Object.assign(S, before);
+  S.sel.model = P.MODELS.findIndex((m) => m.key === S.model);
 }
 
 // The current setup in the assistant's own terms, so it can change just one thing.
@@ -414,7 +427,7 @@ function toggleModule(S, mod) {
   const now = !P.isEnabled(mod, S.model, S.mode, ov, styleOf(S));
   const next = { ...ov };
   if (now === P.defaultOn(mod, S.model, S.mode, styleOf(S))) delete next[mod.id]; else next[mod.id] = now;
-  if (autoPlan(S)) { S.plan.overrides = next; return; }
+  if (S.plan) { S.plan.overrides = next; return; } // for this session only
   save(S, { overrides: { ...(S.cfg.overrides || {}), [S.model]: next } });
 }
 
@@ -423,8 +436,8 @@ function launch(S) {
   if (!S.env.claude) { say(S, 'Claude Code was not found on PATH.', 'err'); return; }
   S.actions.launch({
     project: S.project, model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), codeMode: S.codeMode, session: S.session,
-    ...(S.plan ? { prompt: promptOf(S) } : {}),
-    ...(autoPlan(S) ? { overrides: S.plan.overrides } : {}),
+    ...(S.plan ? { prompt: promptOf(S), overrides: S.plan.overrides } : {}),
+    ...(S.plan && S.plan.auto ? { auto: true } : {}),
   });
 }
 
@@ -836,7 +849,7 @@ function bodyAsk(S) {
     ' ' + bold('What do you want to do?') + C.gray('   in ' + (S.ctx ? S.ctx.name : '')),
     ...(S.auto
       ? [C.gray(' Automatic: write it in your own words. Haiku 5.5 picks the model and'), C.gray(' setup, and writes the prompt. You see all of it before it starts.')]
-      : [C.gray(' Write it in your own words. Haiku 5.5 only makes a clear prompt from it.'), C.gray(' Your setup stays: ') + model(S.model).name + C.gray(' \u00b7 effort ' + effortOf(S) + '.')]),
+      : [C.gray(' Write it in your own words. Haiku 5.5 writes the prompt and tunes the'), C.gray(' profile for it. Your model stays: ') + model(S.model).name + C.gray(' \u00b7 effort ' + effortOf(S) + '.')]),
     '',
     row('enter', 'send it to Haiku'),
     row('enter, nothing typed', 'back to your own setup'),
@@ -849,7 +862,7 @@ function bodyBusy(S, height) {
   const secs = Math.floor((Date.now() - S.job.started) / 1000);
   const spin = SPIN[Math.floor((Date.now() - S.job.started) / 250) % SPIN.length];
   const text = S.job.input.change || S.request;
-  const out = [' ' + C.claude(spin) + ' ' + bold(!S.auto ? 'Haiku is writing the prompt' : S.job.input.change ? 'Haiku is changing the setup' : 'Haiku is choosing the setup') + C.gray('   ' + secs + ' s \u00b7 usually 5 to 10 \u00b7 esc cancels'), ''];
+  const out = [' ' + C.claude(spin) + ' ' + bold(S.job.input.change ? 'Haiku is changing the setup' : S.auto ? 'Haiku is choosing the setup' : 'Haiku is tuning the prompt and profile') + C.gray('   ' + secs + ' s \u00b7 usually 5 to 10 \u00b7 esc cancels'), ''];
   for (const l of wrapText(text, S.width - 7).slice(0, Math.max(1, height - 3))) out.push(C.faint('  \u2502 ') + C.gray(l));
   return out;
 }
@@ -875,12 +888,15 @@ function bodyReview(S, height) {
   const blocks = enabledBlocks(S);
   const line = (label, text) => '  ' + C.gray(pad(label, 10)) + text;
   const under = (text) => wrap(text, W - 14).map((l) => ' '.repeat(12) + C.gray(l));
-  const out = [' ' + bold('Ready to start') + C.gray('   enter start \u00b7 type what to change' + (S.plan.auto ? '' : ' in the prompt') + ' \u00b7 esc back'), ''];
+  const out = [' ' + bold('Ready to start') + C.gray('   enter start \u00b7 type what to change \u00b7 esc back'), ''];
+  // With your own model, a style or mode that Haiku changed says what yours is.
+  const yours = (now, own) => (S.plan.auto || now === own ? '' : C.gray(' \u00b7 for this task, yours is ') + own);
+  const label = (style) => P.STYLES[P.styleFor(S.model, style)].label;
   out.push(line('Model', dot(m) + ' ' + m.name + C.gray(' \u00b7 effort ') + effortOf(S)));
-  out.push(line('Style', P.STYLES[styleOf(S)].label + C.gray(' \u00b7 ' + P.STYLES[styleOf(S)].hint)));
-  out.push(line('Mode', S.mode + C.gray(' \u00b7 code mode ') + codeModeText(S)));
-  const changed = (b) => b.id in S.plan.overrides;
-  const off = P.modulesFor(S.model).filter((b) => S.plan.overrides[b.id] === false);
+  out.push(line('Style', label(S.style) + (yours(label(S.style), label(S.plan.before.style)) || C.gray(' \u00b7 ' + P.STYLES[styleOf(S)].hint))));
+  out.push(line('Mode', S.mode + yours(S.mode, S.plan.before.mode) + C.gray(' \u00b7 code mode ') + codeModeText(S)));
+  const standard = (b) => P.defaultOn(b, S.model, S.mode, styleOf(S));
+  const off = P.modulesFor(S.model).filter((b) => standard(b) && !blocks.includes(b));
   out.push(line('Profile', blocks.length + ' blocks' + C.gray(' \u00b7 ~' + tok(P.estimateTokens(composed(S))) + ' tokens')));
   const tail = [''];
   const labels = ['Start Claude Code', 'Change the setup yourself', S.plan.ownWords ? 'Use Haiku\'s prompt' : 'Use my own words as the prompt'];
@@ -889,7 +905,7 @@ function bodyReview(S, height) {
     tail.push(i === 0 ? (on ? C.claude('\u276f ') + bold(C.claude(l)) : '  ' + l) : pointer(on) + (on ? C.suggestion(l) : C.gray(l)));
   });
   // Share what is left: the prompt matters most, then the block names, then the reason.
-  const names = under(blocks.map((b) => b.title + (changed(b) ? ' (added)' : '')).concat(off.map((b) => b.title + ' (off)')).join(' \u00b7 '));
+  const names = under(blocks.map((b) => b.title + (standard(b) ? '' : ' (added)')).concat(off.map((b) => b.title + ' (off)')).join(' \u00b7 '));
   const why = S.plan.reason ? wrap(S.plan.reason, W - 14).map((l, i) => (i ? ' '.repeat(12) : '  ' + C.gray(pad('Why', 10))) + C.gray(l)) : [];
   const prompt = wrapText(promptOf(S), W - 6);
   let room = height - out.length - tail.length - 2; // 2: blank line and the "Prompt" label
@@ -917,7 +933,7 @@ function bodyLaunch(S) {
   const effLabel = eff === 'auto' ? 'auto (' + (S.userEffort[S.model] || 'medium') + ')' : eff;
   const rows = {
     prompt: S.plan ? [(focus === 'prompt' ? C.suggestion : (s) => s)(promptOf(S).replace(/\s+/g, ' ')), C.gray('enter to review')]
-      : [(focus === 'prompt' ? C.suggestion : C.gray)('none'), C.gray('optional \u00b7 enter to write it here, Haiku makes it clear')],
+      : [(focus === 'prompt' ? C.suggestion : C.gray)('none'), C.gray('optional \u00b7 enter to write it, Haiku tunes the profile for it')],
     project: [bold(ctx.name || ''), C.gray(shortPath(S.project) + (ctx.branch ? '  (' + ctx.branch + ')' : '') + (ctx.sessions ? '  · ' + ctx.sessions + ' conversation' + (ctx.sessions === 1 ? '' : 's') : ''))],
     model: [dot(m) + ' ' + (focus === 'model' ? C.suggestion(m.name) : m.name), C.gray(m.id + '  · 1-4 to switch')],
     effort: [val('effort', effLabel), C.gray('guide suggests ' + m.recommendedEffort + (eff === 'auto' ? ' · auto keeps your Claude Code setting' : ''))],
@@ -955,7 +971,7 @@ function bodyProfile(S, height) {
   const m = model(S.model);
   const items = profileItems(S);
   const ov = overridesOf(S);
-  const out = [' ' + bold(m.name + ' profile') + C.gray('   ' + S.mode + (styleOf(S) === 'normal' ? '' : ' · ' + styleOf(S)) + ' · ~' + tok(P.estimateTokens(composed(S))) + ' tokens · space toggles · esc back'), ''];
+  const out = [' ' + bold(m.name + ' profile') + C.gray('   ' + S.mode + (styleOf(S) === 'normal' ? '' : ' · ' + styleOf(S)) + ' · ~' + tok(P.estimateTokens(composed(S))) + ' tokens · space toggles' + (S.plan ? ' for this session' : '') + ' · esc back'), ''];
   const hl = items[S.sel.profile] || items[0];
   const detail = [C.faint(' ' + '─'.repeat(Math.max(10, W - 2)))];
   wrap(hl.why, W - 6).slice(0, 3).forEach((l) => detail.push(C.gray('  ' + l)));
@@ -1016,7 +1032,7 @@ const PLACEHOLDER = {
   ask: 'For example: fix the login button, it does nothing when i click it',
   busy: 'One moment\u2026',
   quiz: 'Or type your own answer',
-  review: 'Type what to change, for example: shorter, also add dark mode',
+  review: 'Type what to change, for example: shorter, exact style, also add dark mode',
   new: 'Project name',
   open: 'Path to a folder',
 };
@@ -1082,8 +1098,8 @@ const HELP = [
   '      --mode <mode>    interactive | autonomous',
   '      --style <style>  normal | exact | team (Fable plans, Opus codes)',
   '      --code <mode>    Code Mode, experimental: auto | on | off',
-  '  -t, --task "<text>"  what you want to do; Haiku writes the prompt, your setup stays',
-  '  -a, --auto           automatic: Haiku also picks the model and the setup',
+  '  -t, --task "<text>"  what you want to do; Haiku writes the prompt and tunes the profile',
+  '  -a, --auto           automatic: Haiku also picks the model, effort and code mode',
   '  -c, --continue       continue the last conversation in the folder',
   '  -r, --resume         pick a conversation to resume',
   '  -y, --yes            launch right away, no UI (a --task is then sent as you wrote it)',
@@ -1248,7 +1264,7 @@ function main() {
         let spec;
         try { spec = build(opts); } catch (e) { say(S, e.message, 'err'); return; }
         // Automatic picks a model for one task; that is not the project's usual model.
-        core.rememberProject(opts.project, opts.overrides ? undefined : opts.model);
+        core.rememberProject(opts.project, opts.auto ? undefined : opts.model);
         teardown();
         run(spec);
       },
@@ -1271,6 +1287,7 @@ function main() {
   const opened = (args.path || args.task || args.auto) && selectProject(S, path.resolve(args.path || '.'));
   if (args.model) setModel(S, args.model);
   if (args.style) setStyle(S, args.style);
+  S.fixed = ['mode', 'style'].filter((k) => args[k]);
   if (args.effort) S.effort = { ...S.effort, [S.model]: args.effort };
   if (args.session) S.session = args.session;
   if (opened) {

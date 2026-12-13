@@ -166,6 +166,7 @@ test('ctrl+c clears the input first, then exits', () => {
 
 const PLAN = { prompt: 'Fix the login button. Nothing happens when I click it.', reason: 'A small bug fix.', model: 'sonnet', effort: 'medium', mode: 'interactive', style: 'exact', codeMode: 'on', overrides: { 'general-evidence': true } };
 const settle = () => new Promise((r) => setImmediate(r));
+const focusRow = (S, row) => { S.sel.launch = cli.launchRows(S).indexOf(row); };
 const screenText = (S) => cli.renderFrame(S).map(cli.strip).join('\n');
 
 // Project -> "5. Automatic" in the model list.
@@ -178,14 +179,14 @@ test('assistant: request -> review -> start, without changing the saved settings
   type(S, 'fix the login button 1 it does nothing?');
   key(S, 'return');
   assert.strictEqual(S.screen, 'busy');
-  assert.deepStrictEqual(calls[0].input, { project: 'C:\\work\\here', request: 'fix the login button 1 it does nothing?', promptOnly: false });
+  assert.deepStrictEqual(calls[0].input, { project: 'C:\\work\\here', request: 'fix the login button 1 it does nothing?' });
   calls[0].resolve({ questions: [], plan: PLAN });
   await settle(); await settle();
   assert.strictEqual(S.screen, 'review');
   const text = screenText(S).replace(/\s+/g, ' ');
   for (const part of ['Sonnet 5.5', 'effort medium', 'Exact task', 'code mode on', 'Back every progress claim with evidence (added)', 'A small bug fix.', PLAN.prompt]) assert.ok(text.includes(part), 'review shows: ' + part);
   key(S, 'return');
-  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'sonnet', effort: 'medium', mode: 'interactive', style: 'exact', codeMode: 'on', session: 'new', prompt: PLAN.prompt, overrides: PLAN.overrides });
+  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'sonnet', effort: 'medium', mode: 'interactive', style: 'exact', codeMode: 'on', session: 'new', prompt: PLAN.prompt, overrides: PLAN.overrides, auto: true });
   assert.strictEqual(saved.length, before, 'a setup for one task must not become the default');
 });
 
@@ -292,29 +293,72 @@ test('automatic is a choice, never the default or remembered', () => {
   assert.ok(!saved.some((p) => 'auto' in p));
 });
 
-test('your own model: Haiku only writes the prompt and changes nothing else', async () => {
-  const { S, saved, launched, calls } = fakeState();
+// Project -> Fable -> "/prompt" -> Haiku's answer.
+async function ownModel(S, calls, plan = PLAN) {
   key(S, 'return'); cli.handleKey(S, '1', {}); // Fable
   type(S, '/effort high'); key(S, 'return');
   type(S, '/prompt'); key(S, 'return');
-  assert.match(screenText(S), /Your setup stays: Fable 5\.2/);
   type(S, 'fix it'); key(S, 'return');
-  assert.deepStrictEqual(calls[0].input, { project: 'C:\\work\\here', request: 'fix it', promptOnly: true });
-  calls[0].resolve({ questions: [], plan: PLAN }); // suggests Sonnet, exact, code mode on
+  calls[calls.length - 1].resolve({ questions: [], plan });
   await settle(); await settle();
   assert.strictEqual(S.screen, 'review');
-  const text = screenText(S);
-  assert.ok(/Fable 5\.2 . effort high/.test(text) && text.includes(PLAN.prompt) && !/Sonnet|\(added\)|Why/.test(text));
-  // changes by hand are the user's own, so they are remembered
-  key(S, 'down'); key(S, 'return');
-  const before = saved.length;
-  type(S, '/style exact'); key(S, 'return');
-  assert.strictEqual(saved.length, before + 1);
-  key(S, 'return');
-  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'fable', effort: 'high', mode: 'interactive', style: 'exact', codeMode: 'auto', session: 'new', prompt: PLAN.prompt });
-  // leaving the prompt does not undo them
+}
+
+test('your own model: Haiku writes the prompt and tunes the profile, for this session only', async () => {
+  const { S, saved, launched, calls } = fakeState();
+  S.mode = 'autonomous';
+  key(S, 'return'); cli.handleKey(S, '1', {}); type(S, '/prompt'); key(S, 'return');
+  assert.match(screenText(S), /Your model stays: Fable 5\.2/);
   key(S, 'escape'); key(S, 'escape'); key(S, 'escape');
-  assert.deepStrictEqual([S.screen, S.model, S.style, S.plan], ['launch', 'fable', 'exact', null]);
+  await ownModel(S, calls); // the answer names Sonnet, exact, interactive, code mode on
+  assert.deepStrictEqual(calls[0].input, { project: 'C:\\work\\here', request: 'fix it', own: { model: 'fable', mode: 'autonomous', style: 'normal', overrides: {}, fixed: [] } });
+  const before = saved.length;
+  const text = screenText(S).replace(/\s+/g, ' ');
+  for (const part of ['Fable 5.2 · effort high', 'Exact task · for this task, yours is Normal', 'interactive · for this task, yours is autonomous', 'Back every progress claim with evidence (added)', 'A small bug fix.', PLAN.prompt]) assert.ok(text.includes(part), 'review shows: ' + part);
+  assert.ok(!text.includes('Sonnet'));
+  key(S, 'return');
+  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'fable', effort: 'high', mode: 'interactive', style: 'exact', codeMode: 'auto', session: 'new', prompt: PLAN.prompt, overrides: PLAN.overrides });
+  assert.strictEqual(saved.length, before, 'the tuned profile must not become the default');
+  key(S, 'escape');
+  assert.deepStrictEqual([S.screen, S.model, S.mode, S.style, S.plan], ['ask', 'fable', 'autonomous', 'normal', null]);
+});
+
+test('your own model: what you choose by hand is remembered, what Haiku tuned is not', async () => {
+  const { S, saved, launched, calls } = fakeState();
+  S.cfg.overrides = { opus: { 'opus-frontend': false } };
+  await ownModel(S, calls);
+  key(S, 'down'); key(S, 'return'); // change the setup yourself
+  let before = saved.length;
+  type(S, '/style normal'); key(S, 'return');
+  type(S, '/profile'); key(S, 'return'); key(S, 'space'); key(S, 'escape');
+  assert.strictEqual(saved.length, before, 'style and blocks belong to this session');
+  cli.handleKey(S, '2', {}); // Opus: the blocks were picked for Fable, so your own for Opus apply
+  type(S, '/effort low'); key(S, 'return');
+  assert.deepStrictEqual(saved.slice(before), [{ model: 'opus' }, { effort: { fable: 'high', opus: 'low' } }]);
+  focusRow(S, 'launch'); key(S, 'return');
+  assert.deepStrictEqual([launched[0].model, launched[0].effort, launched[0].style, launched[0].overrides, 'auto' in launched[0]], ['opus', 'low', 'normal', { 'opus-frontend': false }, false]);
+});
+
+test('your own model: a typed change starts from the tuned setup, and knows your own', async () => {
+  const { S, calls } = fakeState();
+  await ownModel(S, calls);
+  type(S, 'normal style'); key(S, 'return');
+  assert.deepStrictEqual([calls[1].input.change, calls[1].input.current.style, calls[1].input.own.style], ['normal style', 'exact', 'normal']);
+  calls[1].resolve({ questions: [], plan: { ...PLAN, style: 'normal' } });
+  await settle(); await settle();
+  assert.deepStrictEqual([S.screen, S.style], ['review', 'normal']);
+});
+
+test('your own model: choosing the team by hand lasts for the session, then your model is back', async () => {
+  const { S, calls } = fakeState();
+  key(S, 'return'); cli.handleKey(S, '2', {}); type(S, '/prompt'); key(S, 'return'); type(S, 'fix it'); key(S, 'return');
+  calls[0].resolve({ questions: [], plan: PLAN });
+  await settle(); await settle();
+  key(S, 'down'); key(S, 'return');
+  type(S, '/style team'); key(S, 'return');
+  assert.deepStrictEqual([S.model, S.style], ['fable', 'team']);
+  key(S, 'escape'); key(S, 'escape');
+  assert.deepStrictEqual([S.screen, S.model, S.style, S.cfg.model], ['ask', 'opus', 'normal', 'opus']);
 });
 
 test('team style needs Fable: it switches the model there and back', () => {
@@ -351,6 +395,7 @@ test('every screen fits the terminal width and height', () => {
       (S) => { automatic(S); type(S, 'fix it'); key(S, 'return'); },
       (S) => { key(S, 'return'); cli.handleKey(S, '1', {}); type(S, '/prompt'); key(S, 'return'); },
       (S) => { key(S, 'return'); S.screen = 'quiz'; S.quiz = { questions: [{ question: 'Which one? '.repeat(12), options: ['first option '.repeat(8), 'b', 'c', 'd'] }], answers: [], plan: PLAN }; },
+      (S) => { key(S, 'return'); S.screen = 'review'; S.model = 'fable'; S.mode = 'interactive'; S.style = 'exact'; S.request = 'x'; S.plan = { ...PLAN, auto: false, before: { mode: 'autonomous', style: 'team' } }; },
       (S) => { key(S, 'return'); S.screen = 'review'; S.model = 'fable'; S.request = 'x'; S.auto = true; S.plan = { ...PLAN, auto: true, prompt: 'Long prompt sentence. '.repeat(90), reason: 'Because. '.repeat(40), before: {} }; },
     ]) {
       const { S } = fakeState({ projects: Array.from({ length: 80 }, (_, i) => ({ path: 'C:\\p\\project-' + i, name: 'project-' + i, exists: true })) });

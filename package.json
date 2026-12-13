@@ -1,7 +1,7 @@
 {
   "name": "better-claude",
   "productName": "Better Claude",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Launcher for Claude Code: pick a project and a model, and start with a prompt profile tuned to that model.",
   "keywords": [
     "claude",

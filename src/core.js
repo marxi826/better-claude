@@ -414,7 +414,8 @@ function sessionSettings(codeMode, nodePath) {
 }
 
 // opts: project, model, effort, mode, style, codeMode, session, and for a session set up by
-// the assistant: prompt (the first message) and overrides (profile blocks, only for this session).
+// the assistant: prompt (the first message), overrides (profile blocks, only for this session)
+// and auto (Haiku also picked the model).
 function buildLaunch(opts) {
   const env = detectEnv();
   const model = profiles.getModel(opts.model || config.model);
@@ -478,13 +479,13 @@ function buildLaunch(opts) {
 }
 
 // Starts the setup assistant for a request in a project. Returns { done, cancel }.
-// promptOnly: the user chose the setup, so only the questions and the prompt will be used.
-function assist({ project, request, answers, current, change, promptOnly }) {
+// own: the user's own setup, when they chose the model. Without it Haiku picks everything.
+function assist({ project, request, answers, current, change, own }) {
   const env = detectEnv();
   if (!env.claude) throw new Error('Claude Code was not found on PATH.');
   if (!request || !request.trim()) throw new Error('Write what you want to do first.');
   const dir = path.resolve(project);
-  return assistant.ask({ claude: env.claude, workDir: dataDir, facts: assistant.projectFacts(dir, projectStats(dir)), request, answers, current, change, promptOnly });
+  return assistant.ask({ claude: env.claude, workDir: dataDir, facts: assistant.projectFacts(dir, projectStats(dir)), request, answers, current, change, own });
 }
 
 function wtEscape(s) { return String(s).replace(/;/g, '\\;'); }
@@ -497,7 +498,7 @@ function launch(opts) {
   const { spec, specFile } = buildLaunch(opts);
   const title = openTerminal(spec, specFile, env);
   // Automatic picks a model for one task; that is not the project's usual model.
-  rememberProject(spec.cwd, opts.overrides ? undefined : spec.model.key);
+  rememberProject(spec.cwd, opts.auto ? undefined : spec.model.key);
   return { ok: true, title, command: commandPreview(spec), projects: listProjects() };
 }
 
