@@ -175,3 +175,39 @@ test('an effort picked in Better Claude clears CLAUDE_CODE_EFFORT_LEVEL for that
   assert.deepStrictEqual(core.buildLaunch({ project: proj, model: 'opus', effort: 'high' }).spec.unsetEnv, ['CLAUDE_CODE_EFFORT_LEVEL']);
   assert.deepStrictEqual(core.buildLaunch({ project: proj, model: 'opus', effort: 'auto' }).spec.unsetEnv, []);
 });
+
+test('research style: researcher and verifier agents, hooks for this session, research/ kept out of git', () => {
+  const p = path.join(dir, 'study');
+  fs.mkdirSync(path.join(p, '.git', 'info'), { recursive: true });
+  fs.writeFileSync(path.join(p, 'notes.md'), 'x');
+  const { spec } = core.buildLaunch({ project: p, model: 'opus', style: 'research', mode: 'autonomous' });
+  assert.deepStrictEqual(Object.keys(JSON.parse(argAfter(spec, '--agents'))), ['researcher', 'verifier']);
+  assert.strictEqual(core.commandPreview(spec).includes('<researcher: Sonnet 5.5, verifier: Opus 5.5>'), true);
+  assert.match(fs.readFileSync(path.join(p, '.git', 'info', 'exclude'), 'utf8'), /^research\/$/m);
+  const text = fs.readFileSync(spec.promptFile, 'utf8');
+  assert.ok(text.includes('list and open the files and folders in this project and its git history that could'), 'Better Claude names the folder when no assistant did');
+  assert.strictEqual(spec.sources, 'the files and folders in this project and its git history');
+  if (!spec.args.includes('--settings')) return; // no Node on PATH: no hooks, by design
+  const hooks = JSON.parse(fs.readFileSync(argAfter(spec, '--settings'), 'utf8')).hooks;
+  assert.deepStrictEqual(Object.keys(hooks), ['PreCompact', 'SessionStart', 'Stop']);
+  assert.strictEqual(hooks.SessionStart[0].matcher, 'compact');
+  const cmd = hooks.Stop[0].hooks[0].command;
+  assert.ok(cmd.includes('research-hooks.js" stop "'));
+  const launchFile = cmd.match(/stop "([^"]+)"/)[1];
+  const launch = JSON.parse(fs.readFileSync(launchFile, 'utf8'));
+  assert.strictEqual(path.resolve(launch.project), path.resolve(p));
+  assert.ok(launch.since <= Date.now() && launch.stateDir);
+  // With a person watching, a stop is theirs to answer: no Stop hook.
+  const watched = core.buildLaunch({ project: p, model: 'opus', style: 'research', mode: 'interactive' }).spec;
+  assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(argAfter(watched, '--settings'), 'utf8')).hooks), ['PreCompact', 'SessionStart']);
+});
+
+test('research style: the sources the assistant wrote are used, and an empty list drops the explore block', () => {
+  const a = core.buildLaunch({ project: proj, model: 'opus', style: 'research', sources: 'the papers in docs/' }).spec;
+  assert.ok(fs.readFileSync(a.promptFile, 'utf8').includes('list and open the papers in docs/ that'));
+  const b = core.buildLaunch({ project: proj, model: 'opus', style: 'research', sources: '' }).spec;
+  assert.ok(!fs.readFileSync(b.promptFile, 'utf8').includes('explore broadly'));
+  assert.strictEqual(core.defaultSources(path.join(dir, 'nothing-here')), '');
+  const other = core.buildLaunch({ project: proj, model: 'opus', style: 'normal' }).spec;
+  assert.ok(!other.args.includes('--agents') && other.sources === undefined);
+});

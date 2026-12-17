@@ -8,8 +8,8 @@
 //   bcc                     pick everything in the UI
 //   bcc .                   this folder, then pick the model
 //   bcc . -m fable -y       launch straight away
-//   bcc . -t "fix login"    Haiku writes the prompt and tunes the profile; you approve it
-//   bcc . -a                automatic: say what you want, Haiku picks the model too
+//   bcc . -t "fix login"    Sonnet writes the prompt and tunes the profile; you approve it
+//   bcc . -a                automatic: say what you want, Sonnet picks the model too
 //   bcc audit               Anthropic's prompt audit for this folder
 //   bcc --help              all options
 const fs = require('fs');
@@ -117,18 +117,18 @@ const SESSION_VALUES = ['new', 'continue', 'resume'];
 const SESSION_LABEL = { new: 'new conversation', continue: 'continue last', resume: 'pick from list' };
 const STYLE_VALUES = Object.keys(P.STYLES);
 const CODE_VALUES = ['auto', 'on', 'off'];
-// "prompt": the first message, optional. "auto": let Haiku pick everything instead.
+// "prompt": the first message, optional. "auto": let Sonnet pick everything instead.
 const LAUNCH_ROWS = ['project', 'model', 'effort', 'mode', 'style', 'codemode', 'session', 'profile', 'prompt', 'launch', 'auto'];
 const REVIEW_ROWS = ['start', 'adjust', 'words'];
 const DECIDE = 'Decide for me';
 
 const COMMANDS = [
-  { name: 'auto', desc: 'Automatic: say what you want, Haiku picks the model and setup' },
-  { name: 'prompt', desc: 'Haiku writes the prompt and tunes the profile, your model stays' },
+  { name: 'auto', desc: 'Automatic: say what you want, Sonnet picks the model and setup' },
+  { name: 'prompt', desc: 'Sonnet writes the prompt and tunes the profile, your model stays' },
   { name: 'model', args: 'fable | opus | sonnet | haiku', desc: 'Choose the model' },
   { name: 'effort', args: 'auto | low | medium | high | xhigh | max', desc: 'Set the effort level' },
   { name: 'mode', args: 'interactive | autonomous', desc: 'Switch the prompt mode' },
-  { name: 'style', args: 'normal | exact | team', desc: 'Normal, exact task, or Fable plans and Opus codes' },
+  { name: 'style', args: 'normal | exact | team | research', desc: 'Normal, exact task, Fable plans and Opus codes, or research' },
   { name: 'code', args: 'auto | on | off', desc: 'Code Mode (experimental) for this session' },
   { name: 'session', args: 'new | continue | resume', desc: 'Start fresh or resume a conversation' },
   { name: 'profile', desc: 'View and edit the prompt profile' },
@@ -167,10 +167,10 @@ function createState({ config, env = {}, userEffort = {}, projects = [], cwd = p
     codeMode: config.codeMode || 'auto',
     userCodeMode, // what Claude Code does when Better Claude says nothing: 'on' | 'off' | 'unset'
     request: '',  // what the user asked for, in their own words
-    job: null,    // running Haiku call: { input, from, started, cancel }
+    job: null,    // running Sonnet call: { input, from, started, cancel }
     quiz: null,   // { questions, answers, plan }
-    auto: false,  // Automatic was chosen: Haiku also picks the model, effort and code mode
-    fixed: [],    // 'mode' and 'style' when given on the command line: Haiku leaves them alone
+    auto: false,  // Automatic was chosen: Sonnet also picks the model, effort and code mode
+    fixed: [],    // 'mode' and 'style' when given on the command line: Sonnet leaves them alone
     plan: null,   // what the assistant returned, for this session only; see applyPlan()
     pasting: false,
     session: 'new',
@@ -196,13 +196,14 @@ function composed(S) {
   return P.composePrompt({
     modelKey: S.model, mode: S.mode, style: S.style, overrides: overridesOf(S),
     custom: (S.cfg.custom || {})[S.model] || '', globalCustom: S.cfg.globalCustom || '',
+    sources: S.plan ? S.plan.sources : undefined,
   });
 }
 function save(S, patch) {
   Object.assign(S.cfg, patch);
   if (S.actions.save) S.actions.save(patch);
 }
-// Settings chosen by hand are remembered, except the ones Haiku set for this session (plan.before).
+// Settings chosen by hand are remembered, except the ones Sonnet set for this session (plan.before).
 function keep(S, patch) {
   const own = Object.entries(patch).filter(([k]) => !(S.plan && k in S.plan.before));
   if (own.length) save(S, Object.fromEntries(own));
@@ -226,7 +227,7 @@ function goBack(S) {
 }
 
 function setModel(S, key) {
-  if (S.plan && key !== S.model) S.plan.overrides = S.plan.auto ? {} : ownOverrides(S, key); // Haiku's were for the other model
+  if (S.plan && key !== S.model) S.plan.overrides = S.plan.auto ? {} : ownOverrides(S, key); // Sonnet's were for the other model
   S.model = key;
   S.sel.model = P.MODELS.findIndex((m) => m.key === key);
   if (S.style === 'team' && key !== 'fable') S.style = 'normal'; // only Fable leads a team
@@ -257,7 +258,7 @@ function selectProject(S, p) {
   return true;
 }
 
-// Opens the "what do you want" screen. Haiku writes the prompt and tunes the profile (mode,
+// Opens the "what do you want" screen. Sonnet writes the prompt and tunes the profile (mode,
 // style, blocks). auto: it also picks the model, effort and code mode.
 function openAsk(S, auto) {
   if (!S.project) return say(S, 'Choose a project first.', 'err');
@@ -270,13 +271,13 @@ function openAsk(S, auto) {
 }
 
 // ---------------------------------------------------------------- assistant
-// The user's own setup, which Haiku starts from when they chose the model.
+// The user's own setup, which Sonnet starts from when they chose the model.
 function ownSetup(S) {
   const { mode, style } = S.plan ? S.plan.before : S;
   return { model: S.model, mode, style: P.styleFor(S.model, style), overrides: ownOverrides(S), fixed: S.fixed };
 }
 
-// Sends the request to Haiku. The answer is either questions or a finished setup.
+// Sends the request to Sonnet. The answer is either questions or a finished setup.
 function startAssist(S, input) {
   if (!S.env.claude) return say(S, 'Claude Code was not found on PATH.', 'err');
   const job = { input, from: S.screen, started: Date.now(), cancel: () => {} };
@@ -321,17 +322,17 @@ function answer(S, text) {
   S.sel.quiz = 0;
   S.input = '';
   if (q.answers.length < q.questions.length) return;
-  // Nothing new to tell Haiku: its best guess is already there.
+  // Nothing new to tell Sonnet: its best guess is already there.
   if (q.answers.every((a) => a.answer === DECIDE)) applyPlan(S, q.plan);
   else startAssist(S, { answers: q.answers });
 }
 
-// Shows the result for review. What Haiku set replaces the user's own settings until the plan
+// Shows the result for review. What Sonnet set replaces the user's own settings until the plan
 // is dropped; "before" holds those settings.
 function applyPlan(S, plan) {
   const before = S.plan ? S.plan.before
     : { mode: S.mode, style: S.style, ...(S.auto ? { model: S.model, effort: S.effort, codeMode: S.codeMode } : {}) };
-  S.plan = { auto: S.auto, prompt: plan.prompt, reason: plan.reason, overrides: plan.overrides, ownWords: false, before };
+  S.plan = { auto: S.auto, prompt: plan.prompt, reason: plan.reason, overrides: plan.overrides, sources: plan.sources, ownWords: false, before };
   S.mode = plan.mode;
   S.style = plan.style;
   if (S.auto) {
@@ -361,7 +362,7 @@ function dropPlan(S) {
 function currentPlan(S) {
   const on = [], off = [];
   for (const [id, v] of Object.entries(S.plan.overrides)) (v ? on : off).push(id);
-  return { prompt: promptOf(S), model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), code_mode: S.codeMode, blocks_on: on, blocks_off: off };
+  return { prompt: promptOf(S), model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), code_mode: S.codeMode, blocks_on: on, blocks_off: off, ...(typeof S.plan.sources === 'string' ? { sources: S.plan.sources } : {}) };
 }
 
 // ---------------------------------------------------------------- lists
@@ -437,6 +438,7 @@ function launch(S) {
   S.actions.launch({
     project: S.project, model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), codeMode: S.codeMode, session: S.session,
     ...(S.plan ? { prompt: promptOf(S), overrides: S.plan.overrides } : {}),
+    ...(S.plan && typeof S.plan.sources === 'string' ? { sources: S.plan.sources } : {}),
     ...(S.plan && S.plan.auto ? { auto: true } : {}),
   });
 }
@@ -586,7 +588,7 @@ function handleKey(S, str, key = {}) {
   const name = key.name;
   if (name === 'paste-start' || name === 'paste-end') { S.pasting = name === 'paste-start'; return; }
   if (S.pasting) { pasteKey(S, str, key); return; }
-  if (S.screen === 'busy') { // Haiku is working
+  if (S.screen === 'busy') { // Sonnet is working
     if (key.ctrl && (name === 'c' || name === 'd')) { S.job.cancel(); S.actions.exit(0); } else if (name === 'escape') cancelJob(S);
     return;
   }
@@ -809,7 +811,7 @@ function bodyModel(S) {
     out.push(pointer(on) + C.gray((i + 1) + '. ') + dot(m) + ' ' + fit(name + cur, 14) + '  ' + fit(C.gray(m.tagline), W - 26));
   });
   const onAuto = S.sel.model === P.MODELS.length;
-  out.push(pointer(onAuto) + C.gray((P.MODELS.length + 1) + '. ') + C.claude('\u25cb') + ' ' + fit(onAuto ? C.suggestion('Automatic') : 'Automatic', 14) + '  ' + fit(C.gray('Say what you want. Haiku picks the model, effort and profile.'), W - 26));
+  out.push(pointer(onAuto) + C.gray((P.MODELS.length + 1) + '. ') + C.claude('\u25cb') + ' ' + fit(onAuto ? C.suggestion('Automatic') : 'Automatic', 14) + '  ' + fit(C.gray('Say what you want. Sonnet picks the model, effort and profile.'), W - 26));
   out.push('');
   if (onAuto) return [...out, C.gray('  \u23bf  You see everything it picked, and the prompt it wrote, before anything starts.')];
   const hl = P.MODELS[S.sel.model];
@@ -848,10 +850,10 @@ function bodyAsk(S) {
   return [
     ' ' + bold('What do you want to do?') + C.gray('   in ' + (S.ctx ? S.ctx.name : '')),
     ...(S.auto
-      ? [C.gray(' Automatic: write it in your own words. Haiku 5.5 picks the model and'), C.gray(' setup, and writes the prompt. You see all of it before it starts.')]
-      : [C.gray(' Write it in your own words. Haiku 5.5 writes the prompt and tunes the'), C.gray(' profile for it. Your model stays: ') + model(S.model).name + C.gray(' \u00b7 effort ' + effortOf(S) + '.')]),
+      ? [C.gray(' Automatic: write it in your own words. Sonnet 5.5 picks the model and'), C.gray(' setup, and writes the prompt. You see all of it before it starts.')]
+      : [C.gray(' Write it in your own words. Sonnet 5.5 writes the prompt and tunes the'), C.gray(' profile for it. Your model stays: ') + model(S.model).name + C.gray(' \u00b7 effort ' + effortOf(S) + '.')]),
     '',
-    row('enter', 'send it to Haiku'),
+    row('enter', 'send it to Sonnet'),
     row('enter, nothing typed', 'back to your own setup'),
     row('ctrl+j', 'new line'),
   ];
@@ -862,7 +864,7 @@ function bodyBusy(S, height) {
   const secs = Math.floor((Date.now() - S.job.started) / 1000);
   const spin = SPIN[Math.floor((Date.now() - S.job.started) / 250) % SPIN.length];
   const text = S.job.input.change || S.request;
-  const out = [' ' + C.claude(spin) + ' ' + bold(S.job.input.change ? 'Haiku is changing the setup' : S.auto ? 'Haiku is choosing the setup' : 'Haiku is tuning the prompt and profile') + C.gray('   ' + secs + ' s \u00b7 usually 5 to 10 \u00b7 esc cancels'), ''];
+  const out = [' ' + C.claude(spin) + ' ' + bold(S.job.input.change ? 'Sonnet is changing the setup' : S.auto ? 'Sonnet is choosing the setup' : 'Sonnet is tuning the prompt and profile') + C.gray('   ' + secs + ' s \u00b7 usually 10 to 20 \u00b7 esc cancels'), ''];
   for (const l of wrapText(text, S.width - 7).slice(0, Math.max(1, height - 3))) out.push(C.faint('  \u2502 ') + C.gray(l));
   return out;
 }
@@ -889,7 +891,7 @@ function bodyReview(S, height) {
   const line = (label, text) => '  ' + C.gray(pad(label, 10)) + text;
   const under = (text) => wrap(text, W - 14).map((l) => ' '.repeat(12) + C.gray(l));
   const out = [' ' + bold('Ready to start') + C.gray('   enter start \u00b7 type what to change \u00b7 esc back'), ''];
-  // With your own model, a style or mode that Haiku changed says what yours is.
+  // With your own model, a style or mode that Sonnet changed says what yours is.
   const yours = (now, own) => (S.plan.auto || now === own ? '' : C.gray(' \u00b7 for this task, yours is ') + own);
   const label = (style) => P.STYLES[P.styleFor(S.model, style)].label;
   out.push(line('Model', dot(m) + ' ' + m.name + C.gray(' \u00b7 effort ') + effortOf(S)));
@@ -898,8 +900,15 @@ function bodyReview(S, height) {
   const standard = (b) => P.defaultOn(b, S.model, S.mode, styleOf(S));
   const off = P.modulesFor(S.model).filter((b) => standard(b) && !blocks.includes(b));
   out.push(line('Profile', blocks.length + ' blocks' + C.gray(' \u00b7 ~' + tok(P.estimateTokens(composed(S))) + ' tokens')));
+  if (styleOf(S) === 'research') {
+    const src = typeof S.plan.sources === 'string' ? S.plan.sources : P.DEFAULT_SOURCES;
+    const web = blocks.some((b) => /-search$/.test(b.id));
+    const said = (src || 'nothing in the project') + (web ? ' \u00b7 and current sources on the web' : '');
+    const lines = wrap(said, W - 14);
+    lines.slice(0, 2).forEach((l, i) => out.push(i ? ' '.repeat(12) + (i === 1 && lines.length > 2 ? l.slice(0, W - 16) + ' \u2026' : l) : line('Explores', l)));
+  }
   const tail = [''];
-  const labels = ['Start Claude Code', 'Change the setup yourself', S.plan.ownWords ? 'Use Haiku\'s prompt' : 'Use my own words as the prompt'];
+  const labels = ['Start Claude Code', 'Change the setup yourself', S.plan.ownWords ? 'Use Sonnet\'s prompt' : 'Use my own words as the prompt'];
   labels.forEach((l, i) => {
     const on = i === S.sel.review && !S.input;
     tail.push(i === 0 ? (on ? C.claude('\u276f ') + bold(C.claude(l)) : '  ' + l) : pointer(on) + (on ? C.suggestion(l) : C.gray(l)));
@@ -933,10 +942,10 @@ function bodyLaunch(S) {
   const effLabel = eff === 'auto' ? 'auto (' + (S.userEffort[S.model] || 'medium') + ')' : eff;
   const rows = {
     prompt: S.plan ? [(focus === 'prompt' ? C.suggestion : (s) => s)(promptOf(S).replace(/\s+/g, ' ')), C.gray('enter to review')]
-      : [(focus === 'prompt' ? C.suggestion : C.gray)('none'), C.gray('optional \u00b7 enter to write it, Haiku tunes the profile for it')],
+      : [(focus === 'prompt' ? C.suggestion : C.gray)('none'), C.gray('optional \u00b7 enter to write it, Sonnet tunes the profile for it')],
     project: [bold(ctx.name || ''), C.gray(shortPath(S.project) + (ctx.branch ? '  (' + ctx.branch + ')' : '') + (ctx.sessions ? '  · ' + ctx.sessions + ' conversation' + (ctx.sessions === 1 ? '' : 's') : ''))],
     model: [dot(m) + ' ' + (focus === 'model' ? C.suggestion(m.name) : m.name), C.gray(m.id + '  · 1-4 to switch')],
-    effort: [val('effort', effLabel), C.gray('guide suggests ' + P.suggestedEffort(S.model, S.mode) + (eff === 'auto' ? ' · auto keeps your Claude Code setting' : ''))],
+    effort: [val('effort', effLabel), C.gray('guide suggests ' + P.suggestedEffort(S.model, S.mode, styleOf(S)) + (eff === 'auto' ? ' · auto keeps your Claude Code setting' : ''))],
     mode: [val('mode', S.mode), C.gray(P.MODES[S.mode].hint)],
     style: [val('style', P.STYLES[styleOf(S)].label), C.gray(P.STYLES[styleOf(S)].hint)],
     codemode: [val('codemode', codeModeText(S)), C.gray(codeModeHint(S))],
@@ -964,7 +973,7 @@ function bodyLaunch(S) {
   out.push('');
   const on = focus === 'launch';
   out.push(on ? C.claude('❯ ') + bold(C.claude('Launch Claude Code')) + C.gray('  enter') : '  ' + C.gray('Launch Claude Code'));
-  if (!S.plan) out.push(pointer(focus === 'auto') + (focus === 'auto' ? C.suggestion : C.gray)('Automatic') + C.faint('  say what you want, Haiku picks the model and setup'));
+  if (!S.plan) out.push(pointer(focus === 'auto') + (focus === 'auto' ? C.suggestion : C.gray)('Automatic') + C.faint('  say what you want, Sonnet picks the model and setup'));
   return out;
 }
 
@@ -1098,10 +1107,10 @@ const HELP = [
   '  -m, --model <name>   fable | opus | sonnet | haiku (or a full model ID)',
   '  -e, --effort <lvl>   auto | low | medium | high | xhigh | max',
   '      --mode <mode>    interactive | autonomous',
-  '      --style <style>  normal | exact | team (Fable plans, Opus codes)',
+  '      --style <style>  normal | exact | team (Fable plans, Opus codes) | research',
   '      --code <mode>    Code Mode, experimental: auto | on | off',
-  '  -t, --task "<text>"  what you want to do; Haiku writes the prompt and tunes the profile',
-  '  -a, --auto           automatic: Haiku also picks the model, effort and code mode',
+  '  -t, --task "<text>"  what you want to do; Sonnet writes the prompt and tunes the profile',
+  '  -a, --auto           automatic: Sonnet also picks the model, effort and code mode',
   '  -c, --continue       continue the last conversation in the folder',
   '  -r, --resume         pick a conversation to resume',
   '  -y, --yes            launch right away, no UI (a --task is then sent as you wrote it)',

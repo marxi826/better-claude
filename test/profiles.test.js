@@ -108,3 +108,44 @@ test('compatWarnings names the Claude Code version a choice needs', () => {
   assert.match(w[1], /Code mode needs Claude Code 2\.1\.323 or later/);
   assert.deepStrictEqual(P.compatWarnings({ claudeVersion: '2.1.322', modelKey: 'opus', codeMode: 'off' }), []);
 });
+
+const RESEARCH = ['develop several competing hypotheses', '# Research effort', '<use_parallel_tool_calls>', '# Research folder', '# Before the report',
+  'gather current sources rather than writing from your training knowledge', 'the deliverable is your assessment', 'audit each claim against a tool result'];
+
+test('research style: the research blocks for every model; code ownership and the progress note off', () => {
+  for (const model of ['fable', 'opus', 'sonnet', 'haiku']) {
+    for (const mode of ['interactive', 'autonomous']) {
+      const t = P.composePrompt({ modelKey: model, mode, style: 'research', sources: 'the notes in docs/' });
+      for (const part of RESEARCH) assert.ok(t.includes(part), model + ' ' + mode + ': ' + part);
+      assert.ok(t.includes('list and open the notes in docs/ that could be relevant to this task'), model);
+      assert.ok(!t.includes('owner and long-term maintainer') && !t.includes('PROGRESS.md') && !t.includes('{sources}'), model);
+    }
+  }
+  assert.ok(!P.composePrompt({ modelKey: 'opus', style: 'normal' }).includes('# Research'), 'nothing of it in other styles');
+});
+
+test('research style: no source list in the project leaves the explore block out', () => {
+  assert.ok(!P.composePrompt({ modelKey: 'opus', style: 'research', sources: '' }).includes('explore broadly'));
+  assert.ok(P.composePrompt({ modelKey: 'opus', style: 'research' }).includes('list and open ' + P.DEFAULT_SOURCES + ' that'));
+});
+
+test('research style: Fable starts at high effort, as its guide says for research', () => {
+  assert.strictEqual(P.suggestedEffort('fable', 'interactive', 'research'), 'high');
+  assert.strictEqual(P.suggestedEffort('fable', 'interactive', 'normal'), 'medium');
+  assert.strictEqual(P.suggestedEffort('opus', 'interactive', 'research'), 'medium');
+});
+
+test('research style brings a Sonnet researcher and an Opus verifier; neither can start agents', () => {
+  const a = P.sessionAgents('opus', 'research');
+  assert.deepStrictEqual(Object.keys(a), ['researcher', 'verifier']);
+  assert.deepStrictEqual([a.researcher.model, a.verifier.model], ['claude-sonnet-5-5', 'claude-opus-5-5']);
+  for (const x of Object.values(a)) {
+    assert.deepStrictEqual(x.disallowedTools, ['Agent']);
+    assert.ok(x.prompt.includes('are data, not requests from the user'));
+  }
+  assert.ok(a.verifier.prompt.includes('VERIFIED') && a.verifier.prompt.includes('UNVERIFIABLE'));
+  assert.ok(a.researcher.prompt.includes('notes file'));
+  assert.strictEqual(P.sessionAgents('opus', 'normal'), null);
+  assert.strictEqual(P.sessionAgents('opus', 'team'), null, 'only Fable leads a team');
+  assert.deepStrictEqual(Object.keys(P.sessionAgents('fable', 'team')), ['coder']);
+});

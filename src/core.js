@@ -25,7 +25,7 @@ const DEFAULT_CONFIG = {
   version: 1,
   model: 'opus',
   mode: 'interactive',
-  style: 'normal',       // 'normal' | 'exact' | 'team' (see profiles.STYLES)
+  style: 'normal',       // 'normal' | 'exact' | 'team' | 'research' (see profiles.STYLES)
   codeMode: 'auto',      // 'auto' (your own Claude Code setting) | 'on' | 'off'
   effort: {},            // { fable: 'auto' | 'low' | ... }
   overrides: {},         // { fable: { 'fable-ownership': false } }
@@ -285,7 +285,13 @@ const LARGE_PROJECT = 500; // source files
 function projectStats(dir, { maxEntries = 20000, maxMs = 1200 } = {}) {
   let files = 0;
   let truncated = false;
-  const count = (name) => { if (CODE_EXT.has(name.slice(name.lastIndexOf('.') + 1).toLowerCase())) files++; };
+  const types = {}; // file extension -> count, for the setup assistant (names only)
+  const count = (name) => {
+    const base = name.slice(name.lastIndexOf('/') + 1);
+    const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1).toLowerCase() : '';
+    if (ext && ext.length <= 8 && !/^env/.test(ext)) types[ext] = (types[ext] || 0) + 1;
+    if (CODE_EXT.has(ext)) files++;
+  };
   try {
     // core.fsmonitor=false: never run a monitor program a repository configured.
     const out = execFileSync('git', ['-C', dir, '-c', 'core.fsmonitor=false', 'ls-files', '-co', '--exclude-standard', '-z'],
@@ -307,7 +313,7 @@ function projectStats(dir, { maxEntries = 20000, maxMs = 1200 } = {}) {
       }
     }
   }
-  return { files, truncated, large: files >= LARGE_PROJECT };
+  return { files, truncated, large: files >= LARGE_PROJECT, types };
 }
 
 // The graphify code graph of a project, or null.
@@ -315,19 +321,25 @@ function graphInfo(dir) {
   try { return { builtAt: fs.statSync(path.join(dir, 'graphify-out', 'graph.json')).mtimeMs }; } catch { return null; }
 }
 
-// Builds or refreshes the code graph: local parsing only, no model calls.
-// Keeps graphify-out/ out of git through .git/info/exclude (no tracked file changes).
-function buildGraph(dir, onLine = () => {}) {
-  const exe = (envCache && envCache.graphify) || which('graphify.exe');
-  if (!exe) return Promise.reject(new Error('graphify is not installed on this computer.'));
+// Keeps a folder that Better Claude's features write (graphify-out/, research/) out of git
+// through .git/info/exclude, so no tracked file changes. Does nothing outside a git repository.
+function excludeFromGit(dir, folder) {
   try {
     const exclude = path.join(dir, '.git', 'info', 'exclude');
     const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-    if (fs.statSync(path.join(dir, '.git')).isDirectory() && !/^\/?graphify-out\/?$/m.test(cur)) {
+    const listed = new RegExp('^/?' + folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/?$', 'm');
+    if (fs.statSync(path.join(dir, '.git')).isDirectory() && !listed.test(cur)) {
       fs.mkdirSync(path.dirname(exclude), { recursive: true });
-      fs.writeFileSync(exclude, cur + (cur && !cur.endsWith('\n') ? '\n' : '') + 'graphify-out/\n');
+      fs.writeFileSync(exclude, cur + (cur && !cur.endsWith('\n') ? '\n' : '') + folder + '/\n');
     }
   } catch { /* not a git repository */ }
+}
+
+// Builds or refreshes the code graph: local parsing only, no model calls.
+function buildGraph(dir, onLine = () => {}) {
+  const exe = (envCache && envCache.graphify) || which('graphify.exe');
+  if (!exe) return Promise.reject(new Error('graphify is not installed on this computer.'));
+  excludeFromGit(dir, 'graphify-out');
   return new Promise((resolve, reject) => {
     const child = spawn(exe, ['update', '.'], { cwd: dir, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });
     let tail = [];
@@ -402,26 +414,52 @@ function splitArgs(str) {
 
 function fwd(p) { return p.replace(/\\/g, '/'); }
 
-// Settings for one session, passed with --settings: the context status line, and Code Mode
-// when the user decides it for this session. Claude Code ignores the variable in project
-// settings, but accepts it here. One file per session, so sessions do not change each other.
-function sessionSettings(codeMode, nodePath) {
+// Settings for one session, passed with --settings: the context status line, Code Mode
+// when the user decides it for this session (Claude Code ignores the variable in project
+// settings, but accepts it here), and the research hooks. One file per session, so sessions
+// do not change each other. researchFile: the launch file the research hooks read, or null.
+function sessionSettings({ codeMode, nodePath, mode, researchFile = null }) {
   const settings = {};
   if (config.statusLine && nodePath) {
     settings.statusLine = { type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'statusline.js')) + '"', padding: 0 };
   }
   if (codeMode === 'on' || codeMode === 'off') settings.env = { [CODE_MODE_VAR]: codeMode === 'on' ? '1' : '0' };
+  if (researchFile && nodePath) {
+    const hook = (event) => [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'research-hooks.js')) + '" ' + event + ' "' + fwd(researchFile) + '"', timeout: 15 }];
+    settings.hooks = {
+      PreCompact: [{ hooks: hook('precompact') }],
+      SessionStart: [{ matcher: 'compact', hooks: hook('start') }],
+      // Only for unattended runs: with a person watching, a stop is theirs to answer.
+      ...(mode === 'autonomous' ? { Stop: [{ hooks: hook('stop') }] } : {}),
+    };
+  }
   return Object.keys(settings).length ? settings : null;
 }
 
+// What the research style's "explore broadly" block names when the setup assistant did not
+// write it: what is in the folder, in plain words. Empty for an empty folder, which leaves
+// the block out.
+function defaultSources(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir).filter((n) => !/^(\.git|node_modules|\.env.*)$/i.test(n)); } catch { /* unreadable */ }
+  if (!names.length) return '';
+  const parts = ['the files and folders in this project'];
+  if (fs.existsSync(path.join(dir, '.git'))) parts.push('its git history');
+  if (graphInfo(dir)) parts.push('the code graph in graphify-out/');
+  return parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0];
+}
+
 // opts: project, model, effort, mode, style, codeMode, session, and for a session set up by
-// the assistant: prompt (the first message), overrides (profile blocks, only for this session)
-// and auto (Haiku also picked the model).
+// the assistant: prompt (the first message), overrides (profile blocks, only for this session),
+// sources (research style: what the project holds) and auto (the assistant also picked the model).
 function buildLaunch(opts) {
   const env = detectEnv();
   const model = profiles.getModel(opts.model || config.model);
   const mode = opts.mode || config.mode;
   const style = profiles.styleFor(model.key, opts.style || config.style);
+  const cwd = path.resolve(opts.project);
+  const research = style === 'research';
+  const sources = research ? (typeof opts.sources === 'string' ? opts.sources : defaultSources(cwd)) : undefined;
   const session = opts.session || 'new';
   // A conversation that ran in Code Mode can only be resumed in Code Mode, so never force it off there.
   let codeMode = opts.codeMode || config.codeMode;
@@ -433,6 +471,7 @@ function buildLaunch(opts) {
     overrides: opts.overrides || (config.overrides || {})[model.key] || {},
     custom: (config.custom || {})[model.key] || '',
     globalCustom: config.globalCustom || '',
+    sources,
   });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const base = path.join(dataDir, 'sessions', stamp + '-' + model.key);
@@ -448,8 +487,15 @@ function buildLaunch(opts) {
   args.push('--model', model.id, '--dangerously-skip-permissions');
   if (profile.trim()) args.push('--append-system-prompt-file', promptFile);
   if (effort) args.push('--effort', effort);
-  if (style === 'team') args.push('--agents', JSON.stringify(profiles.teamAgents()));
-  const settings = sessionSettings(codeMode, env.node);
+  const agents = profiles.sessionAgents(model.key, style);
+  if (agents) args.push('--agents', JSON.stringify(agents));
+  let researchFile = null;
+  if (research) {
+    researchFile = base + '.research.json';
+    fs.writeFileSync(researchFile, JSON.stringify({ project: cwd, since: Date.now(), stateDir: path.join(dataDir, 'sessions') }, null, 2));
+    excludeFromGit(cwd, 'research');
+  }
+  const settings = sessionSettings({ codeMode, nodePath: env.node, mode, researchFile });
   if (settings) {
     fs.writeFileSync(base + '.settings.json', JSON.stringify(settings, null, 2));
     args.push('--settings', base + '.settings.json');
@@ -460,7 +506,7 @@ function buildLaunch(opts) {
 
   const shownCodeMode = codeMode === 'auto' ? (userCodeMode() === 'on' ? 'on' : 'off') : codeMode;
   const spec = {
-    cwd: path.resolve(opts.project),
+    cwd,
     claude: env.claude,
     args,
     model: { key: model.key, id: model.id, name: model.name, accent: model.accent },
@@ -470,6 +516,7 @@ function buildLaunch(opts) {
     codeMode: shownCodeMode,
     session,
     firstMessage,
+    ...(research ? { sources, researchHooks: !!(settings && settings.hooks) } : {}),
     promptTokens: profiles.estimateTokens(profile),
     promptFile,
     shellAfterExit: true,
@@ -485,7 +532,7 @@ function buildLaunch(opts) {
 }
 
 // Starts the setup assistant for a request in a project. Returns { done, cancel }.
-// own: the user's own setup, when they chose the model. Without it Haiku picks everything.
+// own: the user's own setup, when they chose the model. Without it the assistant picks everything.
 function assist({ project, request, answers, current, change, own }) {
   const env = detectEnv();
   if (!env.claude) throw new Error('Claude Code was not found on PATH.');
@@ -551,11 +598,21 @@ function openWindow({ title, accent, cwd, script, args }, env) {
   }
 }
 
+// "researcher: Sonnet 5.5, verifier: Opus 5.5" for an --agents value.
+function agentNames(json) {
+  try {
+    return Object.entries(JSON.parse(json)).map(([name, a]) => {
+      const m = profiles.MODELS.find((x) => x.id === a.model);
+      return name + (m ? ': ' + m.name : '');
+    }).join(', ');
+  } catch { return 'agents'; }
+}
+
 function commandPreview(spec) {
   const q = (a) => (/[\s"]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a);
   const short = (a, i, all) => {
     if (a === spec.promptFile) return '<profile>.md';
-    if (all[i - 1] === '--agents') return '<coder: Opus 5.5>';
+    if (all[i - 1] === '--agents') return '<' + agentNames(a) + '>';
     if (all[i - 1] === '--settings') return '<session>.json';
     return a.length > 60 ? a.slice(0, 57) + '...' : a;
   };
@@ -622,6 +679,6 @@ function getState() {
 
 module.exports = {
   VERSION, init, getState, saveConfig, listProjects, forgetProject, pinProject, createProject, projectContext, rememberProject, detectEnv,
-  launch, buildLaunch, assist, userCodeMode, openTerminal, openAudit, commandPreview, projectStats, graphInfo, buildGraph, setExplorerMenu, pathFromArgv, encodeProjectDir, splitArgs, userEffortDefaults,
+  launch, buildLaunch, assist, userCodeMode, defaultSources, excludeFromGit, agentNames, openTerminal, openAudit, commandPreview, projectStats, graphInfo, buildGraph, setExplorerMenu, pathFromArgv, encodeProjectDir, splitArgs, userEffortDefaults,
   _config: () => config,
 };

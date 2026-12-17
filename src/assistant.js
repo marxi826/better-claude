@@ -1,26 +1,34 @@
 'use strict';
-// The assistant. The user writes what they want in their own words; Claude Haiku 5.5
-// writes the prompt that starts the session, or asks a few questions first. It also tunes
-// the profile for the task: mode, style and blocks. Model, effort and code mode are the
-// user's ("own"), unless the user chose Automatic; then Haiku picks those too.
+// The assistant. The user writes what they want in their own words; Claude Sonnet 5.5 at
+// high effort writes the prompt that starts the session, or asks a few questions first. It also
+// tunes the profile for the task: mode, style, blocks, and for research the sources in the
+// project. Model, effort and code mode are the user's ("own"), unless the user chose
+// Automatic; then the assistant picks those too.
 // Nothing starts here: the caller shows the result and the user decides.
 //
 // Runs "claude -p" with the user's own Claude Code login: no tools, no plugins, no
-// hooks, nothing saved. One call takes about 5 seconds.
+// hooks, nothing saved.
 const fs = require('fs');
 const path = require('path');
 const P = require('./profiles');
 const { spawnClaude } = require('./launcher');
 
-const MODEL = 'claude-haiku-5-5';
-// Blocks Haiku cannot switch: "confirm risky actions" stays on because permissions are bypassed,
-// and blocks that a style turns on contradict the others without that style.
-const LOCKED = new Set(['general-reversibility', ...P.MODULES.filter((m) => Object.values(m.style || {}).includes(true)).map((m) => m.id)]);
+const MODEL = 'claude-sonnet-5-5';
+const NAME = 'Sonnet'; // in messages to the user
+const EFFORT = 'high';
+// Blocks the assistant cannot switch: "confirm risky actions" stays on because permissions are
+// bypassed, and blocks that a style turns on contradict the others without that style, unless
+// they are marked "tune".
+const LOCKED = new Set(['general-reversibility', ...P.MODULES.filter((m) => !m.tune && Object.values(m.style || {}).includes(true)).map((m) => m.id)]);
 const MAX_QUESTIONS = 3;
 
 // ---------------------------------------------------------------- instructions
 function blockList() {
-  const start = (m) => ({ always: 'on', never: 'off' }[m.on] || 'on in ' + m.on + ' mode') + (m.style && m.style.exact === false ? ', but off in the exact style' : '');
+  const styles = (m, on) => Object.keys(m.style || {}).filter((k) => m.style[k] === on);
+  const named = (list) => list.join(' and ') + ' style' + (list.length > 1 ? 's' : '');
+  const start = (m) => ({ always: 'on', never: 'off' }[m.on] || 'on in ' + m.on + ' mode')
+    + (styles(m, false).length ? ', but off in the ' + named(styles(m, false)) : '')
+    + (styles(m, true).length ? ', but on in the ' + named(styles(m, true)) : '');
   return P.MODULES.filter((m) => !LOCKED.has(m.id)).map((m) => {
     const models = m.models.length === P.MODELS.length ? 'all models' : m.models.join(', ');
     return '- ' + m.id + ' (' + models + '; ' + start(m) + '): ' + m.title + '. ' + m.why.split(/(?<=\.)\s/)[0];
@@ -28,7 +36,7 @@ function blockList() {
 }
 
 const INSTRUCTIONS = [
-  'You prepare sessions for Claude Code, a coding agent. The user writes what they want. You write the prompt that starts the session, choose the setup, and ask questions only when you must. You do not do the task, and you do not say how to do it. A stronger model does the task later. It can read the whole project, so it finds files, causes and conventions itself.',
+  'You prepare sessions for Claude Code, an agent for coding, research and analysis. The user writes what they want. You write the prompt that starts the session, choose the setup, and ask questions only when you must. You do not do the task, and you do not say how to do it. Another model does the task later. It can read the whole project and search the web, so it finds files, sources, causes and conventions itself.',
 
   `# The prompt
 Write the prompt as the user would write it: a person who types a clear message to a colleague.
@@ -51,7 +59,7 @@ Request: "make the export faster its so slow with big files like 200mb takes 3 m
 Prompt: "Make the export faster. A 200 MB file takes 3 minutes now. Streams could help, but I am not sure."`,
 
   `# Questions
-Most requests need no question. Ask only when both are true: the answer changes what gets built, and the coding model cannot find it in the project. Never ask about things the user already said, about code details, or about the setup. If the user says to decide yourself, do not ask. Ask at most ${MAX_QUESTIONS} questions in one go, with 2 to 4 short answers each, in simple words. Put the answer you suggest first. Do not add an answer such as "you decide" or "other", the app has those. If you do not need to ask, return an empty list. Always fill in the other fields with your best guess, also when you ask.`,
+Most requests need no question. Ask only when both are true: the answer changes what gets built or researched, and the model that does the task cannot find it in the project. For research, the one thing often worth asking is what a good answer looks like, when the request leaves it open: the decision it is for, how deep to go, or the form of the result. Never ask about things the user already said, about code details, or about the setup. If the user says to decide yourself, do not ask. Ask at most ${MAX_QUESTIONS} questions in one go, with 2 to 4 short answers each, in simple words. Put the answer you suggest first. Do not add an answer such as "you decide" or "other", the app has those. If you do not need to ask, return an empty list. Always fill in the other fields with your best guess, also when you ask.`,
 
   `# The setup
 Model:
@@ -59,10 +67,11 @@ Model:
 - sonnet: routine, clearly described work of small or medium size. Costs less.
 - haiku: very small and simple edits, such as a text change or a rename in one file.
 - fable: the hardest work. Large or unclear problems, architecture, long independent runs. Costs most.
+For research: opus for most research and analysis, fable for large or unclear research and long analyses that run alone, sonnet for a quick comparison.
 Effort:
 - low: quick, simple edits.
 - medium: normal work with a clear scope. The usual choice for opus, sonnet and haiku, and for fable when the user watches.
-- high: easy to get wrong, such as hard bugs, security, or data migrations. The usual choice for fable in autonomous mode.
+- high: easy to get wrong, such as hard bugs, security, or data migrations. The usual choice for fable in autonomous mode and for fable in the research style.
 - xhigh or max: only when the user asks for it.
 Mode:
 - interactive: the user watches and can answer. The usual choice.
@@ -70,6 +79,7 @@ Mode:
 Style:
 - normal: the usual choice for features, refactoring and design work.
 - exact: the user wants only this change, nothing extra, or says not to over-engineer. Also the usual choice for one small job, such as one bug fix, a text change, a rename or one small option.
+- research: the user wants to find out, compare, analyze, audit, investigate or explain something, and wants findings or a report, not a change to the code. Also a long analysis of the project or of documents. The model makes a plan, starts researcher subagents (Sonnet) for the parts, has a verifier subagent (Opus) check the key claims, and writes a report with sources. It uses many more tokens, so one quick fact or a question about one file is work for the normal style.
 - team: Fable plans and reviews, and an Opus subagent writes the code. Choose it when the user asks for a planner or for Fable and Opus together, or for a really large build: a whole new app, or several big parts that would each take a person days. It costs about three times as much, so a list of normal features, even four or five of them, is work for opus with the normal style. With team, the model is fable.
 Code mode (experimental; the model runs many tool calls from one script):
 - on: the same kind of change or check across many files, or the user asks for it.
@@ -80,10 +90,16 @@ Blocks: each model has tuned prompt blocks. The list below says which are on fro
 - The work clearly has no user interface, such as a server, a script or a library: opus-frontend off.
 - The user wants fewer subagents or lower cost: fable-subagents, opus-subagents or general-subagents on.
 - The user wants to hear more while it works: fable-update-cadence on.
+- Research that ends in a change, such as "find the best library and add it": general-assessment off.
+- Research whose answer is entirely in the project, such as an analysis of this codebase or of the documents in this folder: research-search off (sonnet-search on sonnet). Keep it on when the research needs facts from outside the project.
 Do not switch a block on only because it sounds useful.
 If the user names a model, effort, mode, style or code mode, use it.`,
 
   '# Blocks\n' + blockList(),
+
+  `# Sources
+Always fill in sources, whatever the style. The research style puts it into this sentence: "Before taking any action, explore broadly with tool calls: list and open ___ that could be relevant to this task." Write a short list, in plain words, of the places in this project where the answer to this request could be. Base it only on <project>. Name real folders and kinds of files that you see there, and start with "the", for example: "the source files in src/, the tests in test/, the git history and the notes in docs/". Name the git history only when <project> says it is a git repository, and "the code graph in graphify-out/" only when that folder is there.
+When nothing in the project can help with this request, write an empty string. For example: the folder is empty, or the user asks about a market, a product, a person or a topic that the files do not cover. The sentence is then left out, and research-search sends the model to current sources on the web.`,
 
   `# The reason
 One or two short, simple sentences that tell the user why this setup fits. Name only what you changed, in plain words, not ids. Do not name blocks that were on already, or things that stay as they are. If you filled a gap in the request with a guess, say it here.`,
@@ -96,7 +112,7 @@ const IDS = idsOf(P.MODULES);
 const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['questions', 'prompt', 'model', 'effort', 'mode', 'style', 'code_mode', 'blocks_on', 'blocks_off', 'reason'],
+  required: ['questions', 'prompt', 'model', 'effort', 'mode', 'style', 'code_mode', 'blocks_on', 'blocks_off', 'sources', 'reason'],
   properties: {
     questions: {
       type: 'array',
@@ -110,6 +126,7 @@ const SCHEMA = {
     code_mode: { type: 'string', enum: ['auto', 'on', 'off'] },
     blocks_on: { type: 'array', items: { type: 'string', enum: IDS } },
     blocks_off: { type: 'array', items: { type: 'string', enum: IDS } },
+    sources: { type: 'string' },
     reason: { type: 'string' },
   },
 };
@@ -137,22 +154,40 @@ function schemaFor(own, change = '') {
 }
 
 // ---------------------------------------------------------------- input
-// A few harmless facts, so Haiku knows what kind of project this is. Names only, no file contents
-// apart from the package name and script names.
+// A few harmless facts, so the assistant knows what kind of project this is and can name the
+// places to explore. Names only, no file contents apart from the npm package names.
+const HIDDEN = /^(\.git|node_modules|\.env.*)$/i;
+const NOT_SOURCES = /^(node_modules|dist|build|out|target|bin|obj|vendor|venv|\.venv|env|__pycache__|coverage|\.next|\.nuxt)$/i;
 function projectFacts(dir, stats) {
   const lines = ['Folder: ' + path.basename(dir)];
+  const list = (d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => !HIDDEN.test(e.name));
+  const name = (e) => e.name + (e.isDirectory() ? '/' : '');
   try {
-    const entries = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => !/^(\.git|node_modules|\.env.*)$/i.test(e.name));
+    const entries = list(dir);
     if (!entries.length) lines.push('The folder is empty. This is a new project.');
-    else lines.push('Top level: ' + entries.slice(0, 40).map((e) => e.name + (e.isDirectory() ? '/' : '')).join(', ') + (entries.length > 40 ? ' and more' : ''));
+    else {
+      lines.push('Top level: ' + entries.slice(0, 40).map(name).join(', ') + (entries.length > 40 ? ' and more' : ''));
+      const inside = [];
+      for (const e of entries.filter((x) => x.isDirectory() && !x.name.startsWith('.') && !NOT_SOURCES.test(x.name)).slice(0, 10)) {
+        let kids = [];
+        try { kids = list(path.join(dir, e.name)); } catch { continue; }
+        if (kids.length) inside.push(e.name + '/: ' + kids.slice(0, 12).map(name).join(', ') + (kids.length > 12 ? ' and ' + (kids.length - 12) + ' more' : ''));
+      }
+      if (inside.length) lines.push('Inside the folders:\n' + inside.join('\n'));
+    }
   } catch { /* unreadable: the request alone has to do */ }
+  lines.push('Git repository: ' + (fs.existsSync(path.join(dir, '.git')) ? 'yes' : 'no'));
   if (stats && stats.files) lines.push('Source files: ' + stats.files);
+  if (stats && stats.types) {
+    const top = Object.entries(stats.types).sort((a, b) => b[1] - a[1]).slice(0, 12);
+    if (top.length) lines.push('File types: ' + top.map(([ext, n]) => n + ' .' + ext).join(', '));
+  }
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
     const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
     if (deps.length) lines.push('npm packages: ' + deps.slice(0, 25).join(', '));
   } catch { /* not a Node project */ }
-  return lines.join('\n').slice(0, 2500);
+  return lines.join('\n').slice(0, 4000);
 }
 
 function buildInput({ facts, request, answers = [], current = null, change = '', own = null }) {
@@ -163,15 +198,15 @@ function buildInput({ facts, request, answers = [], current = null, change = '',
   if (own) {
     const byHand = (on) => Object.keys(own.overrides).filter((id) => own.overrides[id] === on);
     parts.push('<own>\n' + JSON.stringify({ model: own.model, mode: own.mode, style: own.style, switched_on_by_hand: byHand(true), switched_off_by_hand: byHand(false) }) + '\n</own>');
-    parts.push('The user chose the model, so you do not choose the model, effort or code mode. Tune the profile for this task: the mode, the style and the blocks. <own> is what the user has now. Keep that mode unless the request says whether the user watches or goes away. Choose the style and blocks that fit the task best. Blocks switched by hand stay as they are, unless a <change> asks for it. In the reason, give one short sentence for each difference from <own>: what you changed and why. Say nothing about the mode, style or blocks that are the same as before. If nothing is different, the reason is only: "Your profile already fits this task." If the request names another model, effort or code mode, always add to the reason that they can change it in the setup.');
+    parts.push('The user chose the model, so you do not choose the model, effort or code mode. Tune the profile for this task: the mode, the style, the blocks and the sources. <own> is what the user has now. Keep that mode unless the request says whether the user watches or goes away. Choose the style and blocks that fit the task best. Blocks switched by hand stay as they are, unless a <change> asks for it. In the reason, give one short sentence for each difference from <own>: what you changed and why. Say nothing about the mode, style or blocks that are the same as before. If nothing is different, the reason is only: "Your profile already fits this task." If the request names another model, effort or code mode, always add to the reason that they can change it in the setup.');
   }
   if (answers.length || change) parts.push('The user has answered. Do not ask again: return an empty list of questions.');
   return parts.join('\n\n');
 }
 
 // ---------------------------------------------------------------- output
-// Turns Haiku's answer into a plan that is safe to show and start. With "own", only mode,
-// style, overrides, prompt and reason are Haiku's, and blocks switched by hand are kept.
+// Turns the assistant's answer into a plan that is safe to show and start. With "own", only mode,
+// style, overrides, prompt, sources and reason are the assistant's, and blocks switched by hand are kept.
 function readPlan(raw, request, own = null, change = '') {
   const oneOf = (v, list, fallback) => (list.includes(v) ? v : fallback);
   const allowed = schemaFor(own, change).properties;
@@ -190,9 +225,11 @@ function readPlan(raw, request, own = null, change = '') {
   const text = (v) => (typeof v === 'string' ? v.trim() : '');
   return {
     model, style, mode, overrides,
-    effort: oneOf(raw.effort, P.EFFORTS, P.suggestedEffort(model, mode)),
+    effort: oneOf(raw.effort, P.EFFORTS, P.suggestedEffort(model, mode, style)),
     codeMode: oneOf(raw.code_mode, ['auto', 'on', 'off'], 'auto'),
     prompt: text(raw.prompt) || request.trim(),
+    // An empty string is an answer (nothing in the project helps); no string at all means "not written".
+    sources: typeof raw.sources === 'string' ? text(raw.sources).replace(/[.\s]+$/, '') : undefined,
     reason: text(raw.reason),
   };
 }
@@ -205,20 +242,20 @@ function readQuestions(raw) {
 }
 
 // ---------------------------------------------------------------- call
-// Reads what "claude -p --output-format json" printed. Returns Haiku's structured output,
+// Reads what "claude -p --output-format json" printed. Returns the structured output,
 // or throws with the reason there is none: an error, a refusal, a timeout.
 function readReply(out, err, code) {
   let reply = null;
   try { reply = JSON.parse(out.slice(out.indexOf('{'))); } catch { /* reported below */ }
   const said = reply && typeof reply.result === 'string' ? reply.result.trim() : '';
   if (reply && !reply.is_error && reply.structured_output) return reply.structured_output;
-  if (reply && !reply.is_error && said) throw new Error('Haiku made no plan. It said: ' + said.slice(0, 200));
+  if (reply && !reply.is_error && said) throw new Error(NAME + ' made no plan. It said: ' + said.slice(0, 200));
   const why = said || err.trim().split('\n').pop() || (code === null ? 'it took too long' : 'exit code ' + code);
-  throw new Error('Haiku did not answer: ' + why.slice(0, 200));
+  throw new Error(NAME + ' did not answer: ' + why.slice(0, 200));
 }
 
 // Returns { done, cancel }. "done" resolves to { questions, plan }.
-function ask({ claude, workDir, ...input }, { timeout = 90000, effort = 'medium' } = {}) {
+function ask({ claude, workDir, ...input }, { timeout = 240000, effort = EFFORT } = {}) {
   const instructions = path.join(workDir, 'assistant.md');
   fs.writeFileSync(instructions, INSTRUCTIONS);
   const args = ['-p', '--model', MODEL, '--effort', effort, '--safe-mode', '--tools', '', '--no-session-persistence',
@@ -247,4 +284,4 @@ function ask({ claude, workDir, ...input }, { timeout = 90000, effort = 'medium'
   return { done, cancel: () => { cancelled = true; child.kill(); } };
 }
 
-module.exports = { ask, readReply, buildInput, readPlan, readQuestions, projectFacts, schemaFor, INSTRUCTIONS, SCHEMA, LOCKED };
+module.exports = { ask, readReply, buildInput, readPlan, readQuestions, projectFacts, schemaFor, INSTRUCTIONS, SCHEMA, LOCKED, MODEL, NAME, EFFORT };
