@@ -71,7 +71,7 @@ test('project list starts with this folder, hides missing folders, ends with new
   assert.deepStrictEqual(cli.projectItems(S).map((i) => i.name), ['beta', 'New project\u2026', 'Open a folder by path\u2026']);
 });
 
-test('default: this folder -> your model -> launch, without Haiku', () => {
+test('default: this folder -> your model -> launch, without the assistant', () => {
   const { S, saved, launched, calls } = fakeState();
   key(S, 'return');
   assert.strictEqual(S.screen, 'model');
@@ -304,7 +304,7 @@ async function ownModel(S, calls, plan = PLAN) {
   assert.strictEqual(S.screen, 'review');
 }
 
-test('your own model: Haiku writes the prompt and tunes the profile, for this session only', async () => {
+test('your own model: Sonnet writes the prompt and tunes the profile, for this session only', async () => {
   const { S, saved, launched, calls } = fakeState();
   S.mode = 'autonomous';
   key(S, 'return'); cli.handleKey(S, '1', {}); type(S, '/prompt'); key(S, 'return');
@@ -323,7 +323,7 @@ test('your own model: Haiku writes the prompt and tunes the profile, for this se
   assert.deepStrictEqual([S.screen, S.model, S.mode, S.style, S.plan], ['ask', 'fable', 'autonomous', 'normal', null]);
 });
 
-test('your own model: what you choose by hand is remembered, what Haiku tuned is not', async () => {
+test('your own model: what you choose by hand is remembered, what Sonnet tuned is not', async () => {
   const { S, saved, launched, calls } = fakeState();
   S.cfg.overrides = { opus: { 'opus-frontend': false } };
   await ownModel(S, calls);
@@ -397,6 +397,7 @@ test('every screen fits the terminal width and height', () => {
       (S) => { key(S, 'return'); S.screen = 'quiz'; S.quiz = { questions: [{ question: 'Which one? '.repeat(12), options: ['first option '.repeat(8), 'b', 'c', 'd'] }], answers: [], plan: PLAN }; },
       (S) => { key(S, 'return'); S.screen = 'review'; S.model = 'fable'; S.mode = 'interactive'; S.style = 'exact'; S.request = 'x'; S.plan = { ...PLAN, auto: false, before: { mode: 'autonomous', style: 'team' } }; },
       (S) => { key(S, 'return'); S.screen = 'review'; S.model = 'fable'; S.request = 'x'; S.auto = true; S.plan = { ...PLAN, auto: true, prompt: 'Long prompt sentence. '.repeat(90), reason: 'Because. '.repeat(40), before: {} }; },
+      (S) => { key(S, 'return'); S.screen = 'review'; S.model = 'opus'; S.style = 'research'; S.request = 'x'; S.auto = true; S.plan = { ...PLAN, auto: true, sources: 'the source files in src/, '.repeat(12), prompt: 'Long prompt sentence. '.repeat(90), reason: 'Because. '.repeat(40), before: {} }; },
     ]) {
       const { S } = fakeState({ projects: Array.from({ length: 80 }, (_, i) => ({ path: 'C:\\p\\project-' + i, name: 'project-' + i, exists: true })) });
       S.width = width; S.rows = 24;
@@ -484,4 +485,23 @@ test('the launch screen warns when Claude Code is too old, and suggests Fable ef
   assert.match(screenText(S), /guide suggests high/);
   S.env.claudeVersion = '2.1.347 (Claude Code)';
   assert.doesNotMatch(screenText(S), /needs Claude Code/);
+});
+
+test('research: the review shows what the model explores, and the launch takes the sources along', async () => {
+  const { S, launched, calls } = fakeState();
+  automatic(S);
+  type(S, 'compare the three biggest vector databases');
+  key(S, 'return');
+  calls[0].resolve({ questions: [], plan: { ...PLAN, model: 'opus', style: 'research', codeMode: 'auto', overrides: {}, sources: '' } });
+  await settle(); await settle();
+  const text = screenText(S).replace(/\s+/g, ' ');
+  assert.ok(text.includes('Research'), text);
+  assert.ok(text.includes('Explores nothing in the project · and current sources on the web'), text);
+  key(S, 'return');
+  assert.strictEqual(launched[0].style, 'research');
+  assert.strictEqual(launched[0].sources, '');
+});
+
+test('parseArgs: research is a style', () => {
+  assert.strictEqual(cli.parseArgs(['.', '--style', 'research']).style, 'research');
 });

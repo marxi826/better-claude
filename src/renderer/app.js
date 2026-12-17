@@ -79,8 +79,8 @@ const model = (key) => P.MODELS.find((m) => m.key === key) || P.MODELS[1];
 const effortFor = (key) => (S.config.effort || {})[key] || 'auto';
 const overridesFor = (key) => (S.config.overrides || {})[key] || {};
 
-// What the Launch view uses: what Haiku set for this session (S.plan), otherwise the user's own
-// settings. Haiku sets the mode, style and blocks; with Automatic (S.auto) also the rest.
+// What the Launch view uses: what Sonnet set for this session (S.plan), otherwise the user's own
+// settings. Sonnet sets the mode, style and blocks; with Automatic (S.auto) also the rest.
 const TUNED = ['mode', 'style', 'overrides'];
 const autoPlan = () => !!(S.plan && S.auto);
 const fromPlan = (name) => !!S.plan && (S.auto || TUNED.includes(name));
@@ -90,19 +90,20 @@ const currentStyle = () => P.styleFor(currentModel().key, pick('style'));
 const currentEffort = () => (autoPlan() ? S.plan.effort : effortFor(currentModel().key));
 const currentOverrides = () => (S.plan ? S.plan.overrides : overridesFor(currentModel().key));
 const currentPrompt = () => (S.plan ? (S.plan.ownWords ? S.plan.request : S.plan.prompt) : '');
-// Changes by hand are saved, except to what Haiku set for this session.
+// Changes by hand are saved, except to what Sonnet set for this session.
 function setOption(patch) {
   const own = {};
   for (const [k, v] of Object.entries(patch)) (fromPlan(k) ? S.plan : own)[k] = v;
   if (Object.keys(own).length) save(own);
 }
 
-function composed(key, { mode = S.config.mode, style = S.config.style, overrides = overridesFor(key) } = {}) {
+function composed(key, { mode = S.config.mode, style = S.config.style, overrides = overridesFor(key), sources = S.plan ? S.plan.sources : undefined } = {}) {
   return P.composePrompt({
     modelKey: key,
     mode,
     style,
     overrides,
+    sources,
     custom: (S.config.custom || {})[key] || '',
     globalCustom: S.config.globalCustom || '',
   });
@@ -321,7 +322,7 @@ function setAuto(on) {
   if (on && $('#task-text')) $('#task-text').focus();
 }
 
-// The user's own setup, which Haiku starts from when they chose the model.
+// The user's own setup, which Sonnet starts from when they chose the model.
 function ownSetup() {
   const { model: key, mode, style } = S.config;
   return { model: key, mode, style: P.styleFor(key, style), overrides: overridesFor(key), fixed: [] };
@@ -343,7 +344,7 @@ async function runAssist(input = {}) {
   } catch (e) {
     if (S.task !== task || task.phase !== 'busy') return; // cancelled or another project
     task.phase = back;
-    toast('Haiku did not finish', ipcError(e), true);
+    toast('Sonnet did not finish', ipcError(e), true);
   }
   renderMain();
 }
@@ -359,14 +360,14 @@ function changePlan() {
   if (!change) return;
   const on = [], off = [];
   for (const [id, v] of Object.entries(S.plan.overrides)) (v ? on : off).push(id);
-  runAssist({ change, current: { prompt: currentPrompt(), model: currentModel().key, effort: currentEffort() === 'auto' ? 'medium' : currentEffort(), mode: pick('mode'), style: currentStyle(), code_mode: pick('codeMode'), blocks_on: on, blocks_off: off } });
+  runAssist({ change, current: { prompt: currentPrompt(), model: currentModel().key, effort: currentEffort() === 'auto' ? 'medium' : currentEffort(), mode: pick('mode'), style: currentStyle(), code_mode: pick('codeMode'), blocks_on: on, blocks_off: off, ...(typeof S.plan.sources === 'string' ? { sources: S.plan.sources } : {}) } });
 }
 
 function taskCard() {
   const t = S.task;
   const spark = GLYPH.haiku;
   if (t.phase === 'busy') {
-    return '<div class="card task"><div class="task-busy"><span class="spinner"></span><div class="set-text"><b>' + (t.change ? 'Haiku is changing the setup' : S.auto ? 'Haiku is choosing the setup' : 'Haiku is tuning the prompt and profile') + '</b> <span class="faint" id="task-secs"></span>' +
+    return '<div class="card task"><div class="task-busy"><span class="spinner"></span><div class="set-text"><b>' + (t.change ? 'Sonnet is changing the setup' : S.auto ? 'Sonnet is choosing the setup' : 'Sonnet is tuning the prompt and profile') + '</b> <span class="faint" id="task-secs"></span>' +
       '<div class="muted task-quote">' + esc(t.change || t.text) + '</div></div><button class="btn" id="task-cancel">Cancel</button></div></div>';
   }
   if (t.phase === 'quiz') {
@@ -385,7 +386,7 @@ function taskCard() {
     const isOn = (b) => P.isEnabled(b, m.key, p.mode, p.overrides, style);
     const standard = (b) => P.defaultOn(b, m.key, p.mode, style);
     const chip = (text) => '<span class="chip">' + text + '</span>';
-    // With your own model, a style or mode that Haiku changed says what yours is.
+    // With your own model, a style or mode that Sonnet changed says what yours is.
     const yours = (now, own) => esc(now) + (S.auto || now === own ? '' : ' <span class="faint">yours: ' + esc(own) + '</span>');
     const setup = chip('<span class="dot" style="background:' + m.accent + '"></span>' + esc(m.name)) + chip('effort ' + esc(currentEffort())) +
       chip(yours(P.STYLES[style].label, P.STYLES[P.styleFor(m.key, S.config.style)].label)) + chip(yours(p.mode, S.config.mode)) +
@@ -395,14 +396,15 @@ function taskCard() {
       '<textarea class="input" id="plan-prompt" spellcheck="false">' + esc(currentPrompt()) + '</textarea>' +
       '<div class="chips">' + setup + '</div>' +
       '<div class="task-why"><b>Profile</b> <span class="muted">' + names + '</span></div>' +
+      (style === 'research' ? '<div class="task-why"><b>Explores</b> <span class="muted">' + esc((typeof p.sources === 'string' ? p.sources : P.DEFAULT_SOURCES) || 'nothing in the project') + (mods.some((b) => /-search$/.test(b.id) && isOn(b)) ? ' \u00b7 and current sources on the web' : '') + '</span></div>' : '') +
       (p.reason ? '<div class="task-why"><b>Why</b> <span class="muted">' + esc(p.reason) + '</span></div>' : '') +
       '<div class="task-actions"><input class="input" id="plan-change" placeholder="Change something, for example: ' + (S.auto ? 'use xhigh' : 'normal style') + ', shorter prompt, add dark mode"><button class="btn" id="plan-apply">Change</button>' +
-      '<button class="btn" id="plan-words">' + (p.ownWords ? 'Use Haiku\'s prompt' : 'Use my own words') + '</button></div></div>';
+      '<button class="btn" id="plan-words">' + (p.ownWords ? 'Use Sonnet\'s prompt' : 'Use my own words') + '</button></div></div>';
   }
-  if (!S.auto && !t.open) return '<button class="link task-open" id="task-open">Write the task here</button> <span class="faint" style="font-size:12.5px">optional, Haiku writes a clear prompt and tunes the profile for it</span>';
+  if (!S.auto && !t.open) return '<button class="link task-open" id="task-open">Write the task here</button> <span class="faint" style="font-size:12.5px">optional, Sonnet writes a clear prompt and tunes the profile for it</span>';
   return '<div class="card task"><div class="card-head"><div class="card-title">' + spark + 'What do you want to do?</div>' + (S.auto ? '' : '<button class="link" id="task-close">Close</button>') + '</div>' +
     '<textarea class="input" id="task-text" placeholder="Write it in your own words, for example: fix the login button, it does nothing when i click it">' + esc(t.text) + '</textarea>' +
-    '<div class="task-actions"><span class="muted" style="flex:1;font-size:12.5px">' + (S.auto ? 'Haiku 5.5 picks the model, effort and profile, and writes a clear prompt. You see everything before it starts.' : 'Haiku 5.5 writes a clear prompt and tunes the profile for it. Your model and effort stay.') + '</span>' +
+    '<div class="task-actions"><span class="muted" style="flex:1;font-size:12.5px">' + (S.auto ? 'Sonnet 5.5 picks the model, effort and profile, and writes a clear prompt. You see everything before it starts.' : 'Sonnet 5.5 writes a clear prompt and tunes the profile for it. Your model and effort stay.') + '</span>' +
     '<button class="btn btn-primary" id="task-go"' + (S.env.claude ? '' : ' disabled') + '>Set it up<kbd>Ctrl \u21b5</kbd></button></div></div>';
 }
 
@@ -433,7 +435,7 @@ function bindTask() {
   on('plan-change', 'onkeydown', (e) => { if (e.key === 'Enter' && !e.ctrlKey) changePlan(); });
   for (const id of ['task-text', 'plan-prompt']) { const el = $('#' + id); if (el) { const fit = () => { el.style.height = 'auto'; el.style.height = Math.min(260, el.scrollHeight + 2) + 'px'; }; el.addEventListener('input', fit); fit(); } }
 }
-setInterval(() => { const el = $('#task-secs'); if (el) el.textContent = Math.floor((Date.now() - S.task.started) / 1000) + ' s, usually 5 to 10'; }, 500);
+setInterval(() => { const el = $('#task-secs'); if (el) el.textContent = Math.floor((Date.now() - S.task.started) / 1000) + ' s, usually 10 to 20'; }, 500);
 
 // ------------------------------------------------------------------ main panel
 function renderMain() {
@@ -471,7 +473,7 @@ function renderMain() {
   if (ctx.agents) chips.push('<span class="chip">' + ctx.agents + ' agent' + (ctx.agents === 1 ? '' : 's') + '</span>');
   if (ctx.commands) chips.push('<span class="chip">' + ctx.commands + ' command' + (ctx.commands === 1 ? '' : 's') + '</span>');
 
-  const choosing = S.auto && !S.plan; // Automatic, and Haiku has not picked anything yet
+  const choosing = S.auto && !S.plan; // Automatic, and Sonnet has not picked anything yet
   const modelCards = P.MODELS.map((x, i) =>
     '<button class="model' + (x.key === m.key && !choosing ? ' selected' : '') + '" data-model="' + x.key + '" style="--m:' + x.accent + '" title="Press ' + (i + 1) + '">' +
     '<div class="model-top"><div class="model-glyph">' + GLYPH[x.key] + '</div><div class="model-check">' + ICON.check + '</div></div>' +
@@ -481,7 +483,7 @@ function renderMain() {
 
   const effortBtns = ['auto', ...P.EFFORTS].map((e) => {
     const label = e === 'auto' ? 'Auto · ' + (S.userEffort[m.key] || 'medium') : e;
-    const star = e === P.suggestedEffort(m.key, mode) ? '<span class="star" title="Recommended by Anthropic\'s guide for this model">★</span>' : '';
+    const star = e === P.suggestedEffort(m.key, mode, style) ? '<span class="star" title="Recommended by Anthropic\'s guide for this model">★</span>' : '';
     return '<button data-effort="' + e + '" class="' + (eff === e ? 'active' : '') + '">' + esc(label) + star + '</button>';
   }).join('');
   const modeBtns = Object.entries(P.MODES).map(([k, v]) => '<button data-mode="' + k + '" class="' + (mode === k ? 'active' : '') + '" title="' + esc(v.hint) + '">' + esc(v.label) + '</button>').join('');
@@ -494,7 +496,7 @@ function renderMain() {
     '<button data-session="' + k + '" class="' + (sess === k ? 'active' : '') + '"' + (k !== 'new' && (!ctx.sessions || S.plan) ? ' disabled style="opacity:.4"' : '') + '>' + l + '</button>').join('');
 
   const effortHint = eff === 'auto'
-    ? 'Auto passes no flag, so Claude Code uses your own setting (' + esc(S.userEffort[m.key] || 'medium') + '). ★ = Anthropic\'s suggested start for ' + esc(m.name) + (m.key === 'fable' ? ' in ' + esc(mode) + ' mode' : '') + ': ' + esc(P.suggestedEffort(m.key, mode)) + '.'
+    ? 'Auto passes no flag, so Claude Code uses your own setting (' + esc(S.userEffort[m.key] || 'medium') + '). ★ = Anthropic\'s suggested start for ' + esc(m.name) + (m.key === 'fable' ? (style === 'research' ? ' for research' : ' in ' + esc(mode) + ' mode') : '') + ': ' + esc(P.suggestedEffort(m.key, mode, style)) + '.'
     : 'Applies to this session only. ★ = Anthropic\'s suggested start for ' + esc(m.name) + '.';
   const sessHint = sess === 'new' ? 'A fresh conversation gets the profile below.'
     : 'A resumed conversation keeps the system prompt it started with; the new profile applies after the next compaction.';
@@ -522,7 +524,7 @@ function renderMain() {
 
       '<div class="section"><div class="section-head"><span class="section-title">Model</span><span class="section-note">Keys 1–4 switch models</span></div>' +
         '<div class="models" id="models">' + modelCards + '</div>' +
-        '<button class="auto-choice' + (S.auto ? ' on' : '') + '" id="auto-choice" aria-pressed="' + S.auto + '">' + GLYPH.haiku + '<b>Automatic</b><span class="muted">Say what you want. Haiku picks the model, effort and profile.</span><span class="model-check">' + ICON.check + '</span></button></div>' +
+        '<button class="auto-choice' + (S.auto ? ' on' : '') + '" id="auto-choice" aria-pressed="' + S.auto + '">' + GLYPH.haiku + '<b>Automatic</b><span class="muted">Say what you want. Sonnet picks the model, effort and profile.</span><span class="model-check">' + ICON.check + '</span></button></div>' +
 
       '<div class="section">' + taskCard() + '</div>' +
       (choosing ? '' :
@@ -597,7 +599,8 @@ function commandPreview(m, eff) {
   if (composed(m.key, { mode: pick('mode'), style: currentStyle(), overrides: currentOverrides() }).trim()) parts.push('--append-system-prompt-file <b>' + esc(m.key) + '-profile.md</b>');
   if (eff !== 'auto') parts.push('--effort ' + eff);
   if (currentStyle() === 'team') parts.push('--agents <b>coder (Opus 5.5)</b>');
-  if ((S.config.statusLine && S.env.node) || pick('codeMode') !== 'auto') parts.push('--settings session.json');
+  if (currentStyle() === 'research') parts.push('--agents <b>researcher (Sonnet 5.5), verifier (Opus 5.5)</b>');
+  if ((S.config.statusLine && S.env.node) || pick('codeMode') !== 'auto' || (currentStyle() === 'research' && S.env.node)) parts.push('--settings session.json');
   if (!S.plan && S.config.session === 'continue') parts.push('--continue');
   if (!S.plan && S.config.session === 'resume') parts.push('--resume');
   if (S.config.extraArgs) parts.push(esc(S.config.extraArgs));
@@ -611,7 +614,7 @@ function pickModel(key, style) {
     S.task.text = text;
   }
   const next = style || (key !== 'fable' && pick('style') === 'team' ? 'normal' : pick('style'));
-  // The blocks Haiku picked were for the other model.
+  // The blocks Sonnet picked were for the other model.
   setOption({ model: key, style: next, ...(S.plan && key !== currentModel().key ? { overrides: S.auto ? {} : overridesFor(key) } : {}) });
   S.promptModel = key;
   setAccent(model(key).accent);
@@ -626,7 +629,7 @@ async function doLaunch() {
   const m = currentModel();
   try {
     const r = await bc.launch({ project: S.selected, model: m.key, effort: currentEffort(), mode: pick('mode'), style: currentStyle(), codeMode: pick('codeMode'),
-      session: S.plan ? 'new' : S.config.session || 'new', ...(S.plan ? { prompt: currentPrompt(), overrides: S.plan.overrides } : {}), ...(autoPlan() ? { auto: true } : {}) });
+      session: S.plan ? 'new' : S.config.session || 'new', ...(S.plan ? { prompt: currentPrompt(), overrides: S.plan.overrides } : {}), ...(S.plan && typeof S.plan.sources === 'string' ? { sources: S.plan.sources } : {}), ...(autoPlan() ? { auto: true } : {}) });
     S.projects = r.projects;
     renderSidebar();
     toast('Launched ' + m.name, r.title + ' opened in ' + (S.config.terminal === 'console' || !S.env.wt ? 'a console window' : 'Windows Terminal'));
