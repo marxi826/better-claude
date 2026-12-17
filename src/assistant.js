@@ -61,8 +61,8 @@ Model:
 - fable: the hardest work. Large or unclear problems, architecture, long independent runs. Costs most.
 Effort:
 - low: quick, simple edits.
-- medium: normal work with a clear scope. The usual choice for opus, sonnet and haiku.
-- high: easy to get wrong, such as hard bugs, security, or data migrations. The usual choice for fable.
+- medium: normal work with a clear scope. The usual choice for opus, sonnet and haiku, and for fable when the user watches.
+- high: easy to get wrong, such as hard bugs, security, or data migrations. The usual choice for fable in autonomous mode.
 - xhigh or max: only when the user asks for it.
 Mode:
 - interactive: the user watches and can answer. The usual choice.
@@ -190,7 +190,7 @@ function readPlan(raw, request, own = null, change = '') {
   const text = (v) => (typeof v === 'string' ? v.trim() : '');
   return {
     model, style, mode, overrides,
-    effort: oneOf(raw.effort, P.EFFORTS, P.getModel(model).recommendedEffort),
+    effort: oneOf(raw.effort, P.EFFORTS, P.suggestedEffort(model, mode)),
     codeMode: oneOf(raw.code_mode, ['auto', 'on', 'off'], 'auto'),
     prompt: text(raw.prompt) || request.trim(),
     reason: text(raw.reason),
@@ -205,6 +205,18 @@ function readQuestions(raw) {
 }
 
 // ---------------------------------------------------------------- call
+// Reads what "claude -p --output-format json" printed. Returns Haiku's structured output,
+// or throws with the reason there is none: an error, a refusal, a timeout.
+function readReply(out, err, code) {
+  let reply = null;
+  try { reply = JSON.parse(out.slice(out.indexOf('{'))); } catch { /* reported below */ }
+  const said = reply && typeof reply.result === 'string' ? reply.result.trim() : '';
+  if (reply && !reply.is_error && reply.structured_output) return reply.structured_output;
+  if (reply && !reply.is_error && said) throw new Error('Haiku made no plan. It said: ' + said.slice(0, 200));
+  const why = said || err.trim().split('\n').pop() || (code === null ? 'it took too long' : 'exit code ' + code);
+  throw new Error('Haiku did not answer: ' + why.slice(0, 200));
+}
+
 // Returns { done, cancel }. "done" resolves to { questions, plan }.
 function ask({ claude, workDir, ...input }, { timeout = 90000, effort = 'medium' } = {}) {
   const instructions = path.join(workDir, 'assistant.md');
@@ -226,13 +238,8 @@ function ask({ claude, workDir, ...input }, { timeout = 90000, effort = 'medium'
     child.on('close', (code) => {
       clearTimeout(timer);
       if (cancelled) return reject(new Error('cancelled'));
-      let reply = null;
-      try { reply = JSON.parse(out.slice(out.indexOf('{'))); } catch { /* reported below */ }
-      const raw = reply && reply.structured_output;
-      if (!raw) {
-        const why = (reply && typeof reply.result === 'string' && reply.result) || err.trim().split('\n').pop() || (code === null ? 'it took too long' : 'exit code ' + code);
-        return reject(new Error('Haiku did not answer: ' + why.slice(0, 200)));
-      }
+      let raw;
+      try { raw = readReply(out, err, code); } catch (e) { return reject(e); }
       return resolve({ questions: input.answers && input.answers.length || input.change ? [] : readQuestions(raw), plan: readPlan(raw, input.request, input.own, input.change) });
     });
     child.stdin.end(buildInput(input));
@@ -240,4 +247,4 @@ function ask({ claude, workDir, ...input }, { timeout = 90000, effort = 'medium'
   return { done, cancel: () => { cancelled = true; child.kill(); } };
 }
 
-module.exports = { ask, buildInput, readPlan, readQuestions, projectFacts, schemaFor, INSTRUCTIONS, SCHEMA, LOCKED };
+module.exports = { ask, readReply, buildInput, readPlan, readQuestions, projectFacts, schemaFor, INSTRUCTIONS, SCHEMA, LOCKED };

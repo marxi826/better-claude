@@ -35,18 +35,18 @@ function gitBranch(dir) {
   return null;
 }
 
-// Returns { used, size, pct } for the context window, or null when unknown.
+// Returns { used, size, pct } for the context, or null when unknown. Since Claude Code
+// 2.1.336, used_percentage is measured against the auto-compact window (about 400K tokens
+// on 1M models), the limit that matters while you work, so it wins. Then size is null.
+// Older versions send it against the full window, which is what the fallback computes.
 function contextUsage(d) {
   const cw = d.context_window || {};
   const size = Number(cw.context_window_size) || null;
   const cu = cw.current_usage;
-  if (cu && size) {
-    const used = (cu.input_tokens || 0) + (cu.cache_creation_input_tokens || 0) + (cu.cache_read_input_tokens || 0);
-    return { used, size, pct: Math.min(100, (used * 100) / size) };
-  }
-  if (typeof cw.used_percentage === 'number') {
-    return { used: size ? Math.round((cw.used_percentage * size) / 100) : null, size, pct: cw.used_percentage };
-  }
+  const fromLast = cu ? (cu.input_tokens || 0) + (cu.cache_creation_input_tokens || 0) + (cu.cache_read_input_tokens || 0) : null;
+  const used = typeof cw.total_input_tokens === 'number' ? cw.total_input_tokens : fromLast;
+  if (typeof cw.used_percentage === 'number') return { used, size: null, pct: Math.min(100, cw.used_percentage) };
+  if (used != null && size) return { used, size, pct: Math.min(100, (used * 100) / size) };
   return null;
 }
 
@@ -67,7 +67,7 @@ function render(d) {
     const color = ctx.pct >= 80 ? c.red : ctx.pct >= 55 ? c.yellow : c.green;
     const pct = ctx.pct < 1 && ctx.pct > 0 ? '<1' : String(Math.round(ctx.pct));
     out.push(c.gray + 'context ' + color + bar(ctx.pct) + c.reset + ' ' + color + c.bold + pct + '%' + c.reset +
-      c.gray + ' ' + fmtTokens(ctx.used) + '/' + fmtTokens(ctx.size) + c.reset);
+      (ctx.used == null ? '' : c.gray + ' ' + fmtTokens(ctx.used) + (ctx.size ? '/' + fmtTokens(ctx.size) : '') + c.reset));
   } else {
     out.push(c.gray + 'context ' + bar(0) + c.reset + c.gray + ' waiting for first reply' + c.reset);
   }

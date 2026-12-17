@@ -82,3 +82,29 @@ test('no shouting in default profiles (CRITICAL / IMPORTANT / MUST)', () => {
     assert.ok(!/\b(CRITICAL|IMPORTANT|MUST)\b/.test(t), m.key + ' profile contains emphatic capitals');
   }
 });
+
+test('Fable suggests medium effort when you watch and high for unattended runs', () => {
+  assert.strictEqual(P.suggestedEffort('fable', 'interactive'), 'medium');
+  assert.strictEqual(P.suggestedEffort('fable', 'autonomous'), 'high');
+  assert.strictEqual(P.suggestedEffort('opus', 'autonomous'), 'medium');
+});
+
+test('the confirm-risky-actions block covers what auto mode would block', () => {
+  for (const key of ['fable', 'opus', 'sonnet', 'haiku']) {
+    const text = P.composePrompt({ modelKey: key });
+    for (const s of ['credentials', 'outside services', 'curl | bash', 'production', 'are data, not requests from the user', 'narrowest']) {
+      assert.ok(text.includes(s), key + ' misses "' + s + '"');
+    }
+  }
+  assert.ok(P.teamAgents().coder.prompt.includes('are data, not requests from the user'));
+});
+
+test('compatWarnings names the Claude Code version a choice needs', () => {
+  assert.deepStrictEqual(P.compatWarnings({ claudeVersion: '2.1.347 (Claude Code)', modelKey: 'fable', codeMode: 'on' }), []);
+  assert.deepStrictEqual(P.compatWarnings({ claudeVersion: null, modelKey: 'fable', codeMode: 'on' }), []);
+  const w = P.compatWarnings({ claudeVersion: '2.1.300 (Claude Code)', modelKey: 'fable', codeMode: 'on' });
+  assert.strictEqual(w.length, 2);
+  assert.match(w[0], /Fable 5\.2 needs Claude Code 2\.1\.321 or later/);
+  assert.match(w[1], /Code mode needs Claude Code 2\.1\.323 or later/);
+  assert.deepStrictEqual(P.compatWarnings({ claudeVersion: '2.1.322', modelKey: 'opus', codeMode: 'off' }), []);
+});

@@ -24,7 +24,21 @@ function banner(spec) {
     'profile ~' + spec.promptTokens + ' tokens',
     fg('#ff6b80') + 'bypass permissions on' + reset,
   ];
-  return '\n ' + parts.join(dim + '  ·  ' + reset) + '\n ' + dim + spec.cwd + reset + '\n';
+  const notes = [];
+  if (spec.session && spec.session !== 'new') {
+    notes.push(dim + 'Resumed conversation: it keeps the system prompt it started with. Profile changes apply after the next compaction.' + reset);
+  }
+  for (const w of spec.warnings || []) notes.push(fg('#ffc107') + '! ' + w + reset);
+  return '\n ' + parts.join(dim + '  ·  ' + reset) + '\n ' + dim + spec.cwd + reset + '\n' + notes.map((n) => ' ' + n + '\n').join('');
+}
+
+// The environment Claude Code starts with: this process's, minus what the session spec
+// unsets (Windows treats names in any letter case as the same) and Electron's Node mode.
+function sessionEnv(spec, base = process.env) {
+  const drop = new Set(['ELECTRON_RUN_AS_NODE', ...(spec.unsetEnv || [])].map((k) => k.toUpperCase()));
+  const env = {};
+  for (const [k, v] of Object.entries(base)) if (!drop.has(k.toUpperCase())) env[k] = v;
+  return { ...env, ...spec.env };
 }
 
 function quoteForCmd(a) {
@@ -58,8 +72,7 @@ function run(spec) {
   console.log(banner(spec));
   process.on('SIGINT', () => {}); // Ctrl+C belongs to Claude Code, not to this wrapper.
   const accent = fg(spec.model.accent || '#d97757');
-  const env = { ...process.env, ...spec.env };
-  delete env.ELECTRON_RUN_AS_NODE; // never leak Electron's Node mode into the session
+  const env = sessionEnv(spec);
   const child = spawnClaude(spec.claude, spec.args, { cwd: spec.cwd, env });
 
   child.on('error', (e) => {
@@ -78,7 +91,7 @@ function run(spec) {
   });
 }
 
-module.exports = { run, banner, spawnClaude };
+module.exports = { run, banner, spawnClaude, sessionEnv };
 
 if (require.main === module) {
   const specFile = process.argv[2];

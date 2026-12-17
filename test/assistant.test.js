@@ -135,3 +135,15 @@ test('ask: a refusal, an error and a cancel are reported in plain words', async 
   slow.cancel();
   await assert.rejects(slow.done, /cancelled/);
 });
+
+test('readReply: an error reply is not a plan, and a missing plan says what Haiku said', () => {
+  assert.strictEqual(A.readReply(JSON.stringify({ type: 'result', is_error: false, structured_output: raw() }), '', 0).prompt, 'Fix it.');
+  assert.throws(() => A.readReply(JSON.stringify({ type: 'result', is_error: true, result: 'API Error: overloaded', structured_output: raw() }), '', 1), /Haiku did not answer: API Error: overloaded/);
+  assert.throws(() => A.readReply(JSON.stringify({ type: 'result', is_error: false, result: "I can't help with that." }), '', 0), /Haiku made no plan\. It said: I can't help with that\./);
+  assert.throws(() => A.readReply('', 'boom', null), /Haiku did not answer: boom/);
+});
+
+test('readPlan: in Automatic, Fable falls back to medium effort when you watch and high when you leave', () => {
+  assert.strictEqual(A.readPlan(raw({ model: 'fable', effort: 'none', mode: 'interactive' }), 'x').effort, 'medium');
+  assert.strictEqual(A.readPlan(raw({ model: 'fable', effort: 'none', mode: 'autonomous' }), 'x').effort, 'high');
+});

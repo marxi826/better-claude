@@ -3,14 +3,9 @@
 // rules, skills, commands and agents and reports instructions that are outdated, point
 // at missing things, or contradict each other. It asks before it changes anything.
 // https://code.claude.com/docs/en/memory (Audit your instruction files)
-const MIN_VERSION = '2.1.283';
+const { versionAtLeast } = require('./profiles');
 
-function versionAtLeast(have, want) {
-  const a = (String(have || '').match(/\d+(\.\d+)+/) || ['0'])[0].split('.').map(Number);
-  const b = want.split('.').map(Number);
-  for (let i = 0; i < b.length; i++) if ((a[i] || 0) !== b[i]) return (a[i] || 0) > b[i];
-  return true;
-}
+const MIN_VERSION = '2.1.283';
 
 // Why the audit cannot run with this Claude Code, or null when it can.
 function problem(env) {
