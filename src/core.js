@@ -1,13 +1,11 @@
 'use strict';
-// Everything Better Claude does outside the window: config, project list,
-// context scan, prompt files and starting Claude Code in a terminal.
-// Plain Node so it can be tested without Electron.
+// Everything the console UI (cli.js) relies on: config, project list, context scan,
+// prompt and settings files, and the launch spec for Claude Code.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const profiles = require('./profiles');
-const audit = require('./audit');
 const assistant = require('./assistant');
 
 const HOME = os.homedir();
@@ -36,10 +34,8 @@ const DEFAULT_CONFIG = {
   importClaudeProjects: true,
   newProjectRoot: path.join(HOME, 'projects'),
   gitInit: true,
-  terminal: 'auto',      // 'auto' | 'wt' | 'console'
   statusLine: true,
   extraArgs: '',
-  explorerMenu: false,
 };
 
 function init(dir) {
@@ -68,10 +64,10 @@ function writeConfig() {
 }
 
 const SAVABLE = ['model', 'mode', 'style', 'codeMode', 'effort', 'overrides', 'custom', 'globalCustom', 'session', 'importClaudeProjects',
-  'newProjectRoot', 'gitInit', 'terminal', 'statusLine', 'extraArgs', 'explorerMenu'];
+  'newProjectRoot', 'gitInit', 'statusLine', 'extraArgs'];
 
-// The window app and the console can run at the same time and share one file, so
-// take over what the other one saved before changing anything.
+// Several bcc windows can run at the same time and share one file, so take over
+// what another one saved before changing anything.
 function syncConfig() {
   if (fs.existsSync(configPath())) Object.assign(config, loadConfig());
   return config;
@@ -111,7 +107,6 @@ function detectEnv(force = false) {
   const override = process.env.BETTER_CLAUDE_CLAUDE;
   const claude = nativeClaude((override && fs.existsSync(override) ? override : null) || which('claude.exe') || which('claude.cmd') || which('claude'));
   const node = which('node.exe');
-  const wt = which('wt.exe');
   const graphify = which('graphify.exe');
   let claudeVersion = null;
   if (claude) {
@@ -122,7 +117,7 @@ function detectEnv(force = false) {
         : execFileSync(claude, ['--version'], opts)).trim();
     } catch { /* leave null */ }
   }
-  envCache = { claude, claudeVersion, node, wt, graphify, home: HOME, platform: process.platform };
+  envCache = { claude, claudeVersion, node, graphify, home: HOME, platform: process.platform };
   return envCache;
 }
 
@@ -209,23 +204,6 @@ function rememberProject(p, model) {
   if (existing) { existing.lastOpened = Date.now(); existing.model = model || existing.model; }
   else config.projects.push({ path: path.resolve(p), lastOpened: Date.now(), model, pinned: false });
   writeConfig();
-}
-
-function forgetProject(p) {
-  syncConfig();
-  const key = path.resolve(p).toLowerCase();
-  config.projects = config.projects.filter((x) => path.resolve(x.path).toLowerCase() !== key);
-  writeConfig();
-  return listProjects();
-}
-
-function pinProject(p, pinned) {
-  rememberProject(p);
-  const key = path.resolve(p).toLowerCase();
-  const pr = config.projects.find((x) => path.resolve(x.path).toLowerCase() === key);
-  pr.pinned = !!pinned;
-  writeConfig();
-  return listProjects();
 }
 
 const INVALID_NAME = /[<>:"/\\|?*\x00-\x1f]|^\s|\s$|^\.+$|^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
@@ -519,16 +497,13 @@ function buildLaunch(opts) {
     ...(research ? { sources, researchHooks: !!(settings && settings.hooks) } : {}),
     promptTokens: profiles.estimateTokens(profile),
     promptFile,
-    shellAfterExit: true,
     env: { BETTER_CLAUDE: '1', BETTER_CLAUDE_MODEL: model.name, BETTER_CLAUDE_MODE: mode },
     // Claude Code ranks CLAUDE_CODE_EFFORT_LEVEL above --effort, so an effort picked here
     // would be ignored while it is set. The launcher removes it for this session only.
     unsetEnv: effort ? ['CLAUDE_CODE_EFFORT_LEVEL'] : [],
     warnings: profiles.compatWarnings({ claudeVersion: env.claudeVersion, modelKey: model.key, codeMode: shownCodeMode }),
   };
-  const specFile = base + '.json';
-  fs.writeFileSync(specFile, JSON.stringify(spec, null, 2));
-  return { spec, specFile };
+  return { spec };
 }
 
 // Starts the setup assistant for a request in a project. Returns { done, cancel }.
@@ -541,85 +516,7 @@ function assist({ project, request, answers, current, change, own }) {
   return assistant.ask({ claude: env.claude, workDir: dataDir, facts: assistant.projectFacts(dir, projectStats(dir)), request, answers, current, change, own });
 }
 
-function wtEscape(s) { return String(s).replace(/;/g, '\\;'); }
-
-function launch(opts) {
-  if (!opts || !opts.project) throw new Error('Pick a project first.');
-  if (!fs.existsSync(opts.project)) throw new Error('This folder no longer exists: ' + opts.project);
-  const env = detectEnv(!envCache || !envCache.claude);
-  if (!env.claude) throw new Error('Claude Code was not found on PATH. Install it, then restart Better Claude.');
-  const { spec, specFile } = buildLaunch(opts);
-  const title = openTerminal(spec, specFile, env);
-  // Automatic picks a model for one task; that is not the project's usual model.
-  rememberProject(spec.cwd, opts.auto ? undefined : spec.model.key);
-  return { ok: true, title, command: commandPreview(spec), projects: listProjects() };
-}
-
-// Opens a new terminal window that runs launcher.js with the session file.
-function openTerminal(spec, specFile, env = detectEnv()) {
-  const title = spec.model.name + ' · ' + path.basename(spec.cwd);
-  openWindow({ title, accent: spec.model.accent, cwd: spec.cwd, script: path.join(SRC, 'launcher.js'), args: [specFile] }, env);
-  return title;
-}
-
-// Opens Anthropic's prompt audit for a project (or the home folder) in a new window.
-function openAudit(project) {
-  const env = detectEnv();
-  const problem = audit.problem(env);
-  if (problem) throw new Error(problem);
-  const cwd = project && fs.existsSync(project) ? path.resolve(project) : HOME;
-  const title = 'Prompt audit \u00b7 ' + path.basename(cwd);
-  openWindow({ title, accent: '#d97757', cwd, script: path.join(SRC, 'cli.js'), args: ['audit'] }, env);
-  return title;
-}
-
-function openWindow({ title, accent, cwd, script, args }, env) {
-  // Scripts run under the system Node when there is one, otherwise under
-  // Electron in Node mode (ELECTRON_RUN_AS_NODE), started from a small .cmd file.
-  let runner;
-  if (env.node) {
-    runner = [env.node, script, ...args];
-  } else {
-    const cmdFile = path.join(dataDir, 'sessions', 'run-' + Date.now() + '.cmd');
-    fs.writeFileSync(cmdFile, '@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n' + [process.execPath, script, ...args].map((a) => '"' + a + '"').join(' ') + '\r\n');
-    runner = ['cmd.exe', '/c', cmdFile];
-  }
-  const useWt = config.terminal === 'wt' || (config.terminal === 'auto' && env.wt);
-  if (useWt && env.wt) {
-    const wtArgs = ['-w', 'new', 'new-tab', '--title', title, '--tabColor', accent, '-d', cwd, ...runner].map(wtEscape);
-    const child = spawn(env.wt, wtArgs, { detached: true, stdio: 'ignore', windowsHide: false });
-    child.unref();
-  } else {
-    // "start" opens a new console window. Quote each part for cmd.
-    const q = (s) => '"' + String(s).replace(/"/g, '') + '"';
-    const line = 'start ' + q(title) + ' /D ' + q(cwd) + ' ' + runner.map(q).join(' ');
-    const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + line + '"'], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true });
-    child.unref();
-  }
-}
-
-// "researcher: Sonnet 5.5, verifier: Opus 5.5" for an --agents value.
-function agentNames(json) {
-  try {
-    return Object.entries(JSON.parse(json)).map(([name, a]) => {
-      const m = profiles.MODELS.find((x) => x.id === a.model);
-      return name + (m ? ': ' + m.name : '');
-    }).join(', ');
-  } catch { return 'agents'; }
-}
-
-function commandPreview(spec) {
-  const q = (a) => (/[\s"]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a);
-  const short = (a, i, all) => {
-    if (a === spec.promptFile) return '<profile>.md';
-    if (all[i - 1] === '--agents') return '<' + agentNames(a) + '>';
-    if (all[i - 1] === '--settings') return '<session>.json';
-    return a.length > 60 ? a.slice(0, 57) + '...' : a;
-  };
-  return ['claude', ...spec.args.map(short)].map(q).join(' ');
-}
-
-// Keeps the sessions folder small: prompt and spec files older than 14 days go.
+// Keeps the sessions folder small: prompt, settings and research files older than 14 days go.
 function pruneSessions() {
   const dir = path.join(dataDir, 'sessions');
   const cutoff = Date.now() - 14 * 24 * 3600 * 1000;
@@ -629,39 +526,6 @@ function pruneSessions() {
       if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
     }
   } catch { /* ignore */ }
-}
-
-// ---------------------------------------------------------------- explorer menu
-
-const MENU_KEYS = ['HKCU\\Software\\Classes\\Directory\\shell\\BetterClaude', 'HKCU\\Software\\Classes\\Directory\\Background\\shell\\BetterClaude'];
-
-function setExplorerMenu(on, electronExe, appDir) {
-  const icon = path.join(appDir, 'assets', 'icon.ico');
-  for (const key of MENU_KEYS) {
-    if (on) {
-      const target = key.includes('Background') ? '%V' : '%1';
-      execFileSync('reg.exe', ['add', key, '/ve', '/d', 'Open in Better Claude', '/f'], { windowsHide: true });
-      if (fs.existsSync(icon)) execFileSync('reg.exe', ['add', key, '/v', 'Icon', '/d', icon, '/f'], { windowsHide: true });
-      execFileSync('reg.exe', ['add', key + '\\command', '/ve', '/d', '"' + electronExe + '" "' + appDir + '" "' + target + '"', '/f'], { windowsHide: true });
-    } else {
-      try { execFileSync('reg.exe', ['delete', key, '/f'], { windowsHide: true, stdio: 'ignore' }); } catch { /* not there */ }
-    }
-  }
-  return saveConfig({ explorerMenu: !!on });
-}
-
-// ---------------------------------------------------------------- state
-
-function pathFromArgv(argv) {
-  // argv: [electron, appDir, maybePath] in dev; [exe, maybePath] when packaged.
-  for (const a of argv.slice(1)) {
-    if (!a || a.startsWith('-')) continue;
-    try {
-      const p = path.resolve(a);
-      if (fs.statSync(p).isDirectory() && !fs.existsSync(path.join(p, 'src', 'main.js'))) return p;
-    } catch { /* not a folder */ }
-  }
-  return null;
 }
 
 function getState() {
@@ -678,7 +542,7 @@ function getState() {
 }
 
 module.exports = {
-  VERSION, init, getState, saveConfig, listProjects, forgetProject, pinProject, createProject, projectContext, rememberProject, detectEnv,
-  launch, buildLaunch, assist, userCodeMode, defaultSources, excludeFromGit, agentNames, openTerminal, openAudit, commandPreview, projectStats, graphInfo, buildGraph, setExplorerMenu, pathFromArgv, encodeProjectDir, splitArgs, userEffortDefaults,
+  VERSION, init, getState, saveConfig, listProjects, createProject, projectContext, rememberProject, detectEnv,
+  buildLaunch, assist, userCodeMode, defaultSources, excludeFromGit, projectStats, graphInfo, buildGraph, encodeProjectDir, splitArgs, userEffortDefaults,
   _config: () => config,
 };

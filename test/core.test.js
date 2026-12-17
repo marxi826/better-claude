@@ -152,7 +152,7 @@ test('code mode is set per session, and never forced off for a resumed conversat
 });
 
 test('Better Claude contains no code that installs software', () => {
-  for (const f of ['assistant.js', 'cli.js', 'core.js', 'launcher.js', 'audit.js', 'main.js', 'statusline.js', path.join('renderer', 'app.js')]) {
+  for (const f of ['assistant.js', 'cli.js', 'core.js', 'launcher.js', 'audit.js', 'statusline.js', 'research-hooks.js']) {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
     assert.ok(!/winget|npm install|uv tool|plugin install|marketplace add|install\.ps1/i.test(src), f);
   }
@@ -182,7 +182,7 @@ test('research style: researcher and verifier agents, hooks for this session, re
   fs.writeFileSync(path.join(p, 'notes.md'), 'x');
   const { spec } = core.buildLaunch({ project: p, model: 'opus', style: 'research', mode: 'autonomous' });
   assert.deepStrictEqual(Object.keys(JSON.parse(argAfter(spec, '--agents'))), ['researcher', 'verifier']);
-  assert.strictEqual(core.commandPreview(spec).includes('<researcher: Sonnet 5.5, verifier: Opus 5.5>'), true);
+  assert.deepStrictEqual(Object.values(JSON.parse(argAfter(spec, '--agents'))).map((a) => a.model), ['claude-sonnet-5-5', 'claude-opus-5-5']);
   assert.match(fs.readFileSync(path.join(p, '.git', 'info', 'exclude'), 'utf8'), /^research\/$/m);
   const text = fs.readFileSync(spec.promptFile, 'utf8');
   assert.ok(text.includes('list and open the files and folders in this project and its git history that could'), 'Better Claude names the folder when no assistant did');

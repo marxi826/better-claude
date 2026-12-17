@@ -6,10 +6,11 @@ const { banner, sessionEnv } = require('../src/launcher');
 const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const spec = (over = {}) => ({ model: { name: 'Opus 5.5', accent: '#c49bff' }, effort: 'high', mode: 'interactive', promptTokens: 900, cwd: 'C:\\p', session: 'new', ...over });
 
-test('the session env drops the variables the spec unsets, in any letter case, and Electron\'s Node mode', () => {
+test('the session env drops the variables the spec unsets, in any letter case', () => {
   const env = sessionEnv({ env: { BETTER_CLAUDE: '1' }, unsetEnv: ['CLAUDE_CODE_EFFORT_LEVEL'] },
-    { claude_code_effort_level: 'low', ELECTRON_RUN_AS_NODE: '1', PATH: 'x' });
+    { claude_code_effort_level: 'low', PATH: 'x' });
   assert.deepStrictEqual(env, { PATH: 'x', BETTER_CLAUDE: '1' });
+  assert.deepStrictEqual(sessionEnv({ env: {} }, { PATH: 'x' }), { PATH: 'x' });
 });
 
 test('the banner says a resumed conversation keeps the prompt it started with', () => {

@@ -1,6 +1,6 @@
 'use strict';
 // Draws the Better Claude icon (a terminal prompt with a spark) and writes
-// assets/icon.png (256 px) and assets/icon.ico (16-256 px). No dependencies.
+// assets/icon.ico (16-256 px), the icon of bcc.exe. No dependencies.
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
@@ -82,7 +82,6 @@ const dir = path.join(__dirname, '..', 'assets');
 fs.mkdirSync(dir, { recursive: true });
 const sizes = [16, 24, 32, 48, 64, 128, 256];
 const images = sizes.map(render);
-fs.writeFileSync(path.join(dir, 'icon.png'), images[images.length - 1]);
 const header = Buffer.alloc(6); header.writeUInt16LE(0, 0); header.writeUInt16LE(1, 2); header.writeUInt16LE(sizes.length, 4);
 let offset = 6 + 16 * sizes.length;
 const entries = sizes.map((s, i) => {
@@ -93,4 +92,4 @@ const entries = sizes.map((s, i) => {
   return e;
 });
 fs.writeFileSync(path.join(dir, 'icon.ico'), Buffer.concat([header, ...entries, ...images]));
-console.log('wrote', path.join(dir, 'icon.png'), 'and icon.ico');
+console.log('wrote', path.join(dir, 'icon.ico'));
