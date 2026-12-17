@@ -19,7 +19,7 @@ function banner(spec) {
     bold + spec.model.name + reset,
     'effort ' + bold + spec.effort + reset,
     spec.mode,
-    ...(spec.style === 'team' ? ['Fable plans, Opus codes'] : spec.style === 'exact' ? ['exact task'] : []),
+    ...(spec.style === 'team' ? ['Fable plans, Opus codes'] : spec.style === 'exact' ? ['exact task'] : spec.style === 'research' ? ['research'] : []),
     ...(spec.codeMode === 'on' ? ['code mode'] : []),
     'profile ~' + spec.promptTokens + ' tokens',
     fg('#ff6b80') + 'bypass permissions on' + reset,

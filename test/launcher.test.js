@@ -17,6 +17,10 @@ test('the banner says a resumed conversation keeps the prompt it started with', 
   assert.match(strip(banner(spec({ session: 'continue' }))), /keeps the system prompt it started with/);
 });
 
+test('the banner names the research style', () => {
+  assert.match(strip(banner(spec({ style: 'research' }))), /research/);
+});
+
 test('the banner shows version warnings', () => {
   assert.match(strip(banner(spec({ warnings: ['Fable 5.2 needs Claude Code 2.1.321 or later.'] }))), /Fable 5\.2 needs Claude Code 2\.1\.321 or later/);
 });
