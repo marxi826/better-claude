@@ -10,9 +10,19 @@ test('context usage comes from the last request when present', () => {
   assert.strictEqual(Math.round(u.pct), 25);
 });
 
-test('falls back to used_percentage, then to nothing', () => {
-  assert.strictEqual(contextUsage({ context_window: { used_percentage: 40, context_window_size: 200000 } }).used, 80000);
+test('used_percentage wins: Claude Code measures it against the auto-compact window', () => {
+  const u = contextUsage({ context_window: { context_window_size: 1000000, used_percentage: 40, total_input_tokens: 160000,
+    current_usage: { input_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 159000 } } });
+  assert.strictEqual(u.pct, 40);
+  assert.strictEqual(u.used, 160000);
+  assert.strictEqual(contextUsage({ context_window: { used_percentage: 40, context_window_size: 200000 } }).used, null);
   assert.strictEqual(contextUsage({}), null);
+});
+
+test('the bar shows used tokens, not the full window, when the percentage is of the compaction point', () => {
+  const line = strip(render({ workspace: { current_dir: process.cwd() }, context_window: { context_window_size: 1000000, used_percentage: 40, total_input_tokens: 160000 } }));
+  assert.match(line, /context \S+ 40% 160k/);
+  assert.doesNotMatch(line, /160k\/1M/);
 });
 
 test('renders model, effort, bar, folder and cost', () => {

@@ -471,3 +471,17 @@ test('trunc keeps styling and adds an ellipsis', () => {
   assert.strictEqual(cli.strip(t), 'hello\u2026');
   assert.ok(t.startsWith('\x1b[1m'));
 });
+
+test('the launch screen warns when Claude Code is too old, and suggests Fable effort by mode', () => {
+  const { S } = fakeState();
+  S.env.claudeVersion = '2.1.300 (Claude Code)';
+  key(S, 'return'); cli.handleKey(S, '1', {});
+  assert.strictEqual(S.model, 'fable');
+  const text = screenText(S);
+  assert.match(text, /Fable 5\.2 needs Claude Code 2\.1\.321 or later/);
+  assert.match(text, /guide suggests medium/);
+  S.mode = 'autonomous';
+  assert.match(screenText(S), /guide suggests high/);
+  S.env.claudeVersion = '2.1.347 (Claude Code)';
+  assert.doesNotMatch(screenText(S), /needs Claude Code/);
+});

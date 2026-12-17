@@ -936,7 +936,7 @@ function bodyLaunch(S) {
       : [(focus === 'prompt' ? C.suggestion : C.gray)('none'), C.gray('optional \u00b7 enter to write it, Haiku tunes the profile for it')],
     project: [bold(ctx.name || ''), C.gray(shortPath(S.project) + (ctx.branch ? '  (' + ctx.branch + ')' : '') + (ctx.sessions ? '  · ' + ctx.sessions + ' conversation' + (ctx.sessions === 1 ? '' : 's') : ''))],
     model: [dot(m) + ' ' + (focus === 'model' ? C.suggestion(m.name) : m.name), C.gray(m.id + '  · 1-4 to switch')],
-    effort: [val('effort', effLabel), C.gray('guide suggests ' + m.recommendedEffort + (eff === 'auto' ? ' · auto keeps your Claude Code setting' : ''))],
+    effort: [val('effort', effLabel), C.gray('guide suggests ' + P.suggestedEffort(S.model, S.mode) + (eff === 'auto' ? ' · auto keeps your Claude Code setting' : ''))],
     mode: [val('mode', S.mode), C.gray(P.MODES[S.mode].hint)],
     style: [val('style', P.STYLES[styleOf(S)].label), C.gray(P.STYLES[styleOf(S)].hint)],
     codemode: [val('codemode', codeModeText(S)), C.gray(codeModeHint(S))],
@@ -959,6 +959,8 @@ function bodyLaunch(S) {
       (ctx.graph ? C.gray('code graph from ' + rel(ctx.graph.builtAt) + (S.env.graphify ? ', /graph refreshes it' : ''))
         : C.claude('/graph') + C.gray(' maps it so Claude searches less')));
   }
+  const warns = P.compatWarnings({ claudeVersion: S.env.claudeVersion, modelKey: S.model, codeMode: S.codeMode === 'auto' ? (S.userCodeMode === 'on' ? 'on' : 'off') : S.codeMode });
+  for (const w of warns) out.push('  ' + C.warn('! ' + w));
   out.push('');
   const on = focus === 'launch';
   out.push(on ? C.claude('❯ ') + bold(C.claude('Launch Claude Code')) + C.gray('  enter') : '  ' + C.gray('Launch Claude Code'));

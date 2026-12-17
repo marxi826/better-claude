@@ -130,13 +130,14 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-// Effort that Claude Code will use when Better Claude passes no --effort flag.
-function userEffortDefaults() {
-  const settings = readJson(path.join(CLAUDE_DIR, 'settings.json')) || {};
+// Effort that Claude Code will use when Better Claude passes no --effort flag. In the user
+// settings file Claude Code ignores a top-level effortLevel for these models, so only the
+// level saved per model counts there.
+function userEffortDefaults(settings = readJson(path.join(CLAUDE_DIR, 'settings.json')) || {}) {
   const out = {};
   for (const m of profiles.MODELS) {
     const perModel = settings.modelSettings && settings.modelSettings[m.id] && settings.modelSettings[m.id].effortLevel;
-    out[m.key] = process.env.CLAUDE_CODE_EFFORT_LEVEL || perModel || settings.effortLevel || 'medium';
+    out[m.key] = process.env.CLAUDE_CODE_EFFORT_LEVEL || perModel || 'medium';
   }
   return out;
 }
@@ -457,6 +458,7 @@ function buildLaunch(opts) {
   if (session === 'resume') args.push('--resume');
   args.push(...splitArgs(config.extraArgs));
 
+  const shownCodeMode = codeMode === 'auto' ? (userCodeMode() === 'on' ? 'on' : 'off') : codeMode;
   const spec = {
     cwd: path.resolve(opts.project),
     claude: env.claude,
@@ -465,13 +467,17 @@ function buildLaunch(opts) {
     effort: effort || 'auto (' + (userEffortDefaults()[model.key]) + ')',
     mode,
     style,
-    codeMode: codeMode === 'auto' ? (userCodeMode() === 'on' ? 'on' : 'off') : codeMode,
+    codeMode: shownCodeMode,
     session,
     firstMessage,
     promptTokens: profiles.estimateTokens(profile),
     promptFile,
     shellAfterExit: true,
     env: { BETTER_CLAUDE: '1', BETTER_CLAUDE_MODEL: model.name, BETTER_CLAUDE_MODE: mode },
+    // Claude Code ranks CLAUDE_CODE_EFFORT_LEVEL above --effort, so an effort picked here
+    // would be ignored while it is set. The launcher removes it for this session only.
+    unsetEnv: effort ? ['CLAUDE_CODE_EFFORT_LEVEL'] : [],
+    warnings: profiles.compatWarnings({ claudeVersion: env.claudeVersion, modelKey: model.key, codeMode: shownCodeMode }),
   };
   const specFile = base + '.json';
   fs.writeFileSync(specFile, JSON.stringify(spec, null, 2));

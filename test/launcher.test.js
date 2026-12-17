@@ -1,0 +1,22 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const { banner, sessionEnv } = require('../src/launcher');
+
+const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
+const spec = (over = {}) => ({ model: { name: 'Opus 5.5', accent: '#c49bff' }, effort: 'high', mode: 'interactive', promptTokens: 900, cwd: 'C:\\p', session: 'new', ...over });
+
+test('the session env drops the variables the spec unsets, in any letter case, and Electron\'s Node mode', () => {
+  const env = sessionEnv({ env: { BETTER_CLAUDE: '1' }, unsetEnv: ['CLAUDE_CODE_EFFORT_LEVEL'] },
+    { claude_code_effort_level: 'low', ELECTRON_RUN_AS_NODE: '1', PATH: 'x' });
+  assert.deepStrictEqual(env, { PATH: 'x', BETTER_CLAUDE: '1' });
+});
+
+test('the banner says a resumed conversation keeps the prompt it started with', () => {
+  assert.doesNotMatch(strip(banner(spec())), /started with/);
+  assert.match(strip(banner(spec({ session: 'continue' }))), /keeps the system prompt it started with/);
+});
+
+test('the banner shows version warnings', () => {
+  assert.match(strip(banner(spec({ warnings: ['Fable 5.2 needs Claude Code 2.1.321 or later.'] }))), /Fable 5\.2 needs Claude Code 2\.1\.321 or later/);
+});

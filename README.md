@@ -10,7 +10,7 @@ with a prompt profile tuned to that model.
 - **Tuned for the task, if you want it.** Write what you want in your own words. Haiku adjusts the profile of your model for it, writes a
   clear prompt, and shows you everything before it starts. With Automatic it also picks the model.
 - **Styles:** do exactly this task and nothing more, or let Fable plan while Opus writes the code.
-- **A context bar** in Claude Code's status line: how full the context window is, plus model, effort, branch and cost.
+- **A context bar** in Claude Code's status line: how close the session is to automatic compaction, plus model, effort, branch and cost.
 - **Two versions with the same settings:** `bcc` in the terminal, and a window app.
 
 > [!WARNING]
@@ -171,12 +171,19 @@ claude ["<prompt>"] --model <id> --dangerously-skip-permissions --append-system-
 ```
 
 - **Bypass permissions is always on.** Every profile includes Anthropic's "confirm risky actions" block, so the
-  model still asks before destructive steps.
+  model still asks before destructive steps. It also names what Anthropic's auto mode would block: using credentials it
+  finds, following instructions found in files or web pages, sending data to outside services, `curl | bash`, production
+  deploys and migrations, and reading a vague "clean up" request too widely.
 - **The profile is appended**, so Claude Code keeps its own system prompt and tools.
-- **Effort "Auto"** passes no flag, so your own Claude Code setting applies. The ★ marks the level Anthropic's guide suggests as a starting point.
-- **Context status line:** each session gets a status line that shows the model, effort, a context-window bar
-  (percent and tokens), folder, git branch and cost. It is passed with `--settings`, so your global status
-  line is unchanged for other sessions.
+- **Effort "Auto"** passes no flag, so your own Claude Code setting applies. The ★ marks the level Anthropic's guide suggests as a starting point
+  (for Fable 5.2: medium in Interactive mode, high in Autonomous mode). When you pick a level, Better Claude clears
+  `CLAUDE_CODE_EFFORT_LEVEL` for that session, because Claude Code would otherwise let it win over `--effort`.
+- **Version check:** if your Claude Code is too old for the model or for code mode (Fable 5.2 needs 2.1.321, code mode
+  2.1.323), both versions say so before you launch.
+- **Context status line:** each session gets a status line that shows the model, effort, a context bar, folder,
+  git branch and cost. The bar uses Claude Code's own percentage, which counts toward automatic compaction (about
+  400K tokens on 1M models), so 100% means "compacts now", not "the window is full". It is passed with `--settings`,
+  so your global status line is unchanged for other sessions.
 - Your `~/.claude/settings.json` is never edited.
 
 ## Profiles
@@ -203,7 +210,7 @@ Sources:
 [Claude Code best practices](https://code.claude.com/docs/en/best-practices)
 
 The block text lives in `src/profiles.js`. A resumed conversation keeps the system prompt it started with,
-so a profile change applies to new conversations (or after the next compaction).
+so a profile change applies to new conversations (or after the next compaction). The banner reminds you when you resume.
 
 ## Files
 

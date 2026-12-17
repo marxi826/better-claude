@@ -481,7 +481,7 @@ function renderMain() {
 
   const effortBtns = ['auto', ...P.EFFORTS].map((e) => {
     const label = e === 'auto' ? 'Auto · ' + (S.userEffort[m.key] || 'medium') : e;
-    const star = e === m.recommendedEffort ? '<span class="star" title="Recommended by Anthropic\'s guide for this model">★</span>' : '';
+    const star = e === P.suggestedEffort(m.key, mode) ? '<span class="star" title="Recommended by Anthropic\'s guide for this model">★</span>' : '';
     return '<button data-effort="' + e + '" class="' + (eff === e ? 'active' : '') + '">' + esc(label) + star + '</button>';
   }).join('');
   const modeBtns = Object.entries(P.MODES).map(([k, v]) => '<button data-mode="' + k + '" class="' + (mode === k ? 'active' : '') + '" title="' + esc(v.hint) + '">' + esc(v.label) + '</button>').join('');
@@ -494,7 +494,7 @@ function renderMain() {
     '<button data-session="' + k + '" class="' + (sess === k ? 'active' : '') + '"' + (k !== 'new' && (!ctx.sessions || S.plan) ? ' disabled style="opacity:.4"' : '') + '>' + l + '</button>').join('');
 
   const effortHint = eff === 'auto'
-    ? 'Auto passes no flag, so Claude Code uses your own setting (' + esc(S.userEffort[m.key] || 'medium') + '). ★ = Anthropic\'s suggested start for ' + esc(m.name) + ': ' + esc(m.recommendedEffort) + '.'
+    ? 'Auto passes no flag, so Claude Code uses your own setting (' + esc(S.userEffort[m.key] || 'medium') + '). ★ = Anthropic\'s suggested start for ' + esc(m.name) + (m.key === 'fable' ? ' in ' + esc(mode) + ' mode' : '') + ': ' + esc(P.suggestedEffort(m.key, mode)) + '.'
     : 'Applies to this session only. ★ = Anthropic\'s suggested start for ' + esc(m.name) + '.';
   const sessHint = sess === 'new' ? 'A fresh conversation gets the profile below.'
     : 'A resumed conversation keeps the system prompt it started with; the new profile applies after the next compaction.';
@@ -557,6 +557,7 @@ function renderMain() {
     '</div>' +
     '<div class="launchbar">' +
       '<div class="launch-cmd" id="launch-cmd" title="Command Better Claude will run">' + (choosing ? 'Automatic: write what you want first' : commandPreview(m, eff)) + '</div>' +
+      launchWarning(choosing ? [] : P.compatWarnings({ claudeVersion: S.env.claudeVersion, modelKey: m.key, codeMode: codeMode === 'auto' ? (S.userCodeMode === 'on' ? 'on' : 'off') : codeMode })) +
       '<span class="bypass" title="Better Claude always starts Claude Code with --dangerously-skip-permissions"><span class="dot"></span>Bypass permissions</span>' +
       '<button class="btn btn-primary btn-launch" id="launch"' + (ctx.exists && S.env.claude && !choosing && !['busy', 'quiz'].includes(S.task.phase) ? '' : ' disabled') + '>' + ICON.play + (choosing ? 'Launch' : (S.plan ? 'Start ' : 'Launch ') + esc(m.name)) + '<kbd>Ctrl ↵</kbd></button>' +
     '</div>';
@@ -583,6 +584,12 @@ function renderMain() {
   $('#audit-btn').onclick = () => openAudit(S.selected);
   if ($('#graph-btn')) $('#graph-btn').onclick = () => buildGraph(S.selected);
   $('#customize').onclick = () => { S.promptModel = m.key; showView('prompts'); };
+}
+
+// One short chip when the installed Claude Code is too old for this setup; hover lists why.
+function launchWarning(warns) {
+  if (!warns.length) return '';
+  return '<span class="chip warn" style="white-space:nowrap" title="' + esc(warns.join('\n')) + '">' + ICON.warn + 'Update Claude Code</span>';
 }
 
 function commandPreview(m, eff) {

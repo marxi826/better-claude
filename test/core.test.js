@@ -157,3 +157,21 @@ test('Better Claude contains no code that installs software', () => {
     assert.ok(!/winget|npm install|uv tool|plugin install|marketplace add|install\.ps1/i.test(src), f);
   }
 });
+
+test('auto effort ignores a top-level effortLevel in user settings, as Claude Code does', () => {
+  const saved = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+  delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
+  try {
+    const d = core.userEffortDefaults({ effortLevel: 'high', modelSettings: { 'claude-opus-5-5': { effortLevel: 'low' } } });
+    assert.strictEqual(d.fable, 'medium');
+    assert.strictEqual(d.opus, 'low');
+    assert.strictEqual(d.sonnet, 'medium');
+  } finally {
+    if (saved !== undefined) process.env.CLAUDE_CODE_EFFORT_LEVEL = saved;
+  }
+});
+
+test('an effort picked in Better Claude clears CLAUDE_CODE_EFFORT_LEVEL for that session', () => {
+  assert.deepStrictEqual(core.buildLaunch({ project: proj, model: 'opus', effort: 'high' }).spec.unsetEnv, ['CLAUDE_CODE_EFFORT_LEVEL']);
+  assert.deepStrictEqual(core.buildLaunch({ project: proj, model: 'opus', effort: 'auto' }).spec.unsetEnv, []);
+});
