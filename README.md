@@ -1,9 +1,9 @@
 # Better Claude
 
-A launcher for [Claude Code](https://code.claude.com/docs) on Windows. Pick a project, pick a model, and Claude Code starts
-with a prompt profile tuned to that model.
+`bcc` is a terminal launcher for [Claude Code](https://code.claude.com/docs) on Windows. Pick a project, pick a model, and Claude Code
+starts in the same terminal with a prompt profile tuned to that model.
 
-![The window app](docs/window.png)
+![bcc in the terminal](docs/console.png)
 
 - **Every model gets its own profile.** Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5 each get the prompt blocks that Anthropic's
   guides recommend for them, added to Claude Code's own system prompt. You can switch every block on or off.
@@ -13,7 +13,6 @@ with a prompt profile tuned to that model.
 - **Research style:** a plan in a research folder, researcher subagents that work in parallel, a verifier that checks the key claims, and
   hooks that keep long unattended analyses going until the plan is done. For web research and for analysis of your own project.
 - **A context bar** in Claude Code's status line: how close the session is to automatic compaction, plus model, effort, branch and cost.
-- **Two versions with the same settings:** `bcc` in the terminal, and a window app.
 
 > [!WARNING]
 > Better Claude always starts Claude Code with `--dangerously-skip-permissions`: tools run without asking you first.
@@ -29,7 +28,7 @@ npm install -g --allow-git=all github:marxi826/better-claude
 bcc
 ```
 
-That installs the console version: about 110 KB, no dependencies. `--allow-git=all` is for npm 12, which blocks packages from GitHub unless you
+That installs `bcc`: about 90 KB, no dependencies. `--allow-git=all` is for npm 12, which blocks packages from GitHub unless you
 allow them. It counts only for this one command, and older npm versions accept it too.
 
 ### Let Claude Code install it
@@ -45,36 +44,22 @@ Install Better Claude from https://github.com/marxi826/better-claude on this com
 
 1. Check the requirements: Windows, `node --version` is 20 or later, and `git --version` and `claude --version` work. If something is missing,
    tell the user what it is and ask before you install it.
-2. Install the console version: `npm install -g --allow-git=all github:marxi826/better-claude`
+2. Install it: `npm install -g --allow-git=all github:marxi826/better-claude`
 3. Check it: `bcc --version` prints a version number. In PowerShell use `bcc.cmd --version` if it says that running scripts is disabled.
    If `bcc` is not found, the folder from `npm prefix -g` is not on PATH, or the terminal was opened before Node.js was installed.
 4. Do not start `bcc` without options yourself. It is an interactive screen for the user.
-5. Ask the user whether they also want the window app. It downloads about 100 MB. If yes, follow "Window app" below.
-6. Tell the user to open a new terminal in a project folder and type `bcc`. Also tell them that Better Claude always starts Claude Code
+5. Tell the user to open a new terminal in a project folder and type `bcc`. Also tell them that Better Claude always starts Claude Code
    with permission prompts bypassed.
 
 </details>
 
-### Window app
-
-```
-git clone https://github.com/marxi826/better-claude.git
-cd better-claude
-npm install
-npm run install-app
-```
-
-This adds "Better Claude" to the Start menu and the desktop, and the commands `better-claude` (window) and `bcc` (terminal).
-The app runs from this folder, so keep it.
-
 ### Update and remove
 
-| | Console version | Window app |
-|---|---|---|
-| Update | `npm install -g --allow-git=all github:marxi826/better-claude` | `git pull`, `npm install`, `npm run install-app` |
-| Remove | `npm uninstall -g better-claude` | `npm run remove-app`, then delete the folder |
-
-Settings are in `%APPDATA%\Better Claude`. Delete that folder to remove them too.
+- **Update:** run the install command again.
+- **Remove:** `npm uninstall -g better-claude`. Settings are in `%APPDATA%\Better Claude`. Delete that folder to remove them too.
+- **Coming from the window app (version 1):** version 2 is terminal only. In the folder you cloned, run `git pull`, then
+  `npm run install-bcc`. It removes the app's Start menu and desktop shortcuts, the `better-claude` command and the folder
+  right-click entry, and keeps `bcc` working from that folder. Your projects, profiles and settings stay as they are.
 
 ### If something does not work
 
@@ -85,9 +70,7 @@ Settings are in `%APPDATA%\Better Claude`. Delete that folder to remove them too
 - **"Claude Code was not found on PATH":** install Claude Code and check that `claude` works in the same terminal. A specific program can be set
   with the environment variable `BETTER_CLAUDE_CLAUDE`.
 
-## Console version
-
-![The console version](docs/console.png)
+## Usage
 
 ```
 bcc                      pick the project and model in the UI
@@ -105,19 +88,13 @@ bcc --help               all options (-c continue, -r resume, --mode autonomous)
 Inside the UI: `↑↓` move, `enter` select, `1`–`9` quick pick, `←→` change a value, `esc` back,
 `shift+tab` switch interactive/autonomous mode, `?` shortcuts, `ctrl+c` clear input, then exit.
 Type `/` for commands: `/auto`, `/prompt`, `/model`, `/effort`, `/mode`, `/style`, `/code`, `/session`, `/profile` (switch blocks on and off),
-`/project`, `/new`, `/open`, `/graph`, `/audit`, `/statusline`, `/launch`, `/app` (open the window app), `/help`, `/exit`.
-
-## Window app
-
-Keyboard: `Ctrl+Enter` launch · `1`–`4` pick a model · `Ctrl+K` search projects · `Ctrl+O` open a folder ·
-`Ctrl+N` new project. Double-click a project, or press its ▶ button, to launch it with its last model. You can drop a folder onto the window.
-`better-claude .` opens it with the current folder selected. Settings → "Open in Better Claude" adds a right-click entry for folders.
+`/project`, `/new`, `/open`, `/graph`, `/audit`, `/statusline`, `/launch`, `/help`, `/exit`.
 
 ## Your model, or Automatic
 
 **By default you choose the model**, and every other setting is yours too. Better Claude remembers the model per project.
 
-**Your model, tuned for the task:** open the Prompt row (`/prompt`, `bcc . -t "..."`, "Write the task here" in the window app) and write what you want
+**Your model, tuned for the task:** open the Prompt row (`/prompt` or `bcc . -t "..."`) and write what you want
 in your own words. Claude Sonnet 5.5 at high effort then
 
 1. asks up to three short questions, but only when the answer changes what gets built or researched. For research, that is often what a good
@@ -131,8 +108,6 @@ in your own words. Claude Sonnet 5.5 at high effort then
 
 Your model, effort and code mode stay as they are. So do blocks you switched by hand, and a `--style` or `--mode` on the command line, unless you ask for
 a change on the review screen. The tuning is for this session only; your saved profile does not change.
-
-![Automatic](docs/automatic.png)
 
 **Automatic** is the fifth choice next to the models (key `5`, `/auto`, or `bcc . -a`). It is never the default and is not remembered.
 It works the same way, but Sonnet also picks the model, effort and code mode, and it starts from the standard profile, not from your own.
@@ -161,7 +136,7 @@ resumed with code mode on, so Better Claude never forces it off when you resume.
 ## Research style
 
 For questions you want answered widely: compare products or libraries, research a market or a topic, audit or analyze your own project,
-or read through a folder of documents. Pick it with `/style research`, `--style research` or the Style buttons, or let Sonnet pick it.
+or read through a folder of documents. Pick it with `/style research` or `--style research`, or let Sonnet pick it.
 The result is a report with sources, not a code change.
 
 **What the model is told** (all from Anthropic's text, see [Profiles](#profiles)):
@@ -229,7 +204,7 @@ claude ["<prompt>"] --model <id> --dangerously-skip-permissions --append-system-
   (for Fable 5.2: medium in Interactive mode, high in Autonomous mode). When you pick a level, Better Claude clears
   `CLAUDE_CODE_EFFORT_LEVEL` for that session, because Claude Code would otherwise let it win over `--effort`.
 - **Version check:** if your Claude Code is too old for the model or for code mode (Fable 5.2 needs 2.1.321, code mode
-  2.1.323), both versions say so before you launch.
+  2.1.323), bcc says so before you launch.
 - **Context status line:** each session gets a status line that shows the model, effort, a context bar, folder,
   git branch and cost. The bar uses Claude Code's own percentage, which counts toward automatic compaction (about
   400K tokens on 1M models), so 100% means "compacts now", not "the window is full". It is passed with `--settings`,
@@ -239,8 +214,8 @@ claude ["<prompt>"] --model <id> --dangerously-skip-permissions --append-system-
 ## Profiles
 
 All text comes from Anthropic's prompting guides. Blocks marked **verbatim** are copied word for word.
-Blocks marked **adapted** are trimmed to fit a Claude Code session, or corrected after running Anthropic's prompt audit on these profiles. You can switch any block on or off,
-and add your own text for each model, in the *Prompt profiles* screen. The mode changes the defaults:
+Blocks marked **adapted** are trimmed to fit a Claude Code session, or corrected after running Anthropic's prompt audit on these profiles. You can switch any block on or off
+with `/profile`. The mode changes the defaults:
 *Interactive* means you watch the terminal, and *Autonomous* means long runs you come back to later.
 
 | Model | On by default |
@@ -268,26 +243,25 @@ so a profile change applies to new conversations (or after the next compaction).
 
 | Path | Purpose |
 |---|---|
-| `src/main.js`, `src/preload.js` | Electron window and the bridge to the UI |
-| `src/core.js` | Config, project list, context scan, building and opening the launch |
+| `src/cli.js` | The terminal UI and the command-line options (`bcc`) |
+| `src/core.js` | Config, project list, context scan, building the launch |
 | `src/profiles.js` | Models, prompt blocks and the composer |
-| `scripts/install.js` | Shortcuts for the window app, `better-claude` and the native `bcc.exe` |
 | `src/assistant.js` | The setup assistant (Sonnet 5.5): instructions, answer format, checks |
 | `src/research-hooks.js` | The research style's hooks: keep going while the plan is open, and keep the plan through compaction |
 | `src/audit.js` | Anthropic's prompt audit: requirements and command |
-| `src/cli.js` | The console version (`bcc`) |
-| `src/launcher.js` | Prints the banner and starts Claude Code (window app: in a new tab, then leaves a shell; console: in place) |
+| `src/launcher.js` | Prints the banner and starts Claude Code in the same terminal |
 | `src/statusline.js` | The context status line |
-| `src/renderer/` | The UI |
-| `%APPDATA%\Better Claude` | App settings and the generated profile files (kept 14 days) |
+| `scripts/install.js` | For a cloned copy: a native `bcc.exe` in `~/.local/bin` that runs that folder |
+| `%APPDATA%\Better Claude` | Settings, the project list and the generated session files (kept 14 days) |
 
 ## Develop
 
+No dependencies, so there is nothing to install first.
+
 ```
-npm install
-npm start        # the window app
-npm run cli      # the console version
+npm run cli           # start bcc from this folder
 npm test
+npm run install-bcc   # a native bcc.exe in ~/.local/bin that runs this folder (npm run remove-bcc removes it)
 ```
 
 ## License

@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 'use strict';
-// Better Claude, console edition.
-// A Claude Code-style terminal UI: pick a project and a model, then Claude Code
-// starts right here in this terminal with the model's prompt profile.
-// Shares projects, profiles and settings with the window app.
+// Better Claude (bcc): a Claude Code-style terminal UI. Pick a project and a model,
+// then Claude Code starts right here in this terminal with the model's prompt profile.
 //
 //   bcc                     pick everything in the UI
 //   bcc .                   this folder, then pick the model
@@ -139,15 +137,13 @@ const COMMANDS = [
   { name: 'graph', desc: 'Map a large project for Claude (graphify, local)' },
   { name: 'audit', desc: 'Run Anthropic\'s prompt audit on your instructions' },
   { name: 'launch', desc: 'Start Claude Code now' },
-  { name: 'app', desc: 'Open the Better Claude window app' },
   { name: 'help', desc: 'Show keys and commands' },
   { name: 'exit', desc: 'Quit' },
 ];
 
-function createState({ config, env = {}, userEffort = {}, projects = [], cwd = process.cwd(), actions = {}, version = '', hasApp = false, userCodeMode = 'unset' }) {
+function createState({ config, env = {}, userEffort = {}, projects = [], cwd = process.cwd(), actions = {}, version = '', userCodeMode = 'unset' }) {
   return {
     version,
-    hasApp, // the window app is part of this install
     cfg: config,
     env,
     userEffort,
@@ -555,10 +551,6 @@ function runSlash(S, picked) {
       return problem ? say(S, problem, 'err') : S.actions.audit(S.project);
     }
     case 'launch': return launch(S);
-    case 'app':
-      if (!S.hasApp) return say(S, 'This install has only the console version.', 'err');
-      S.actions.openApp(S.project);
-      return say(S, 'Opening the window app…');
     case 'help': S.shortcuts = true; return undefined;
     case 'exit': return S.actions.exit(0);
     default: return undefined;
@@ -751,7 +743,7 @@ function renderHeader(S) {
   const lines = [
     C.claude('✻') + ' ' + bold('Welcome to Better Claude') + '!' + (S.version ? C.gray('  v' + S.version) : ''),
     '',
-    C.gray(italic('  /help for help' + (S.hasApp ? ', /app for the window app' : ''))),
+    C.gray(italic('  /help for help')),
     '',
     C.gray('  cwd: ' + S.cwd),
   ];
@@ -1098,7 +1090,7 @@ function renderFrame(S) {
 
 // ---------------------------------------------------------------- arguments
 const HELP = [
-  'Better Claude console: start Claude Code with a prompt profile tuned to the model.',
+  'Better Claude (bcc): start Claude Code with a prompt profile tuned to the model.',
   '',
   'Usage: bcc [folder] [options]',
   '       bcc audit [folder]                           Anthropic\'s prompt audit of your instructions',
@@ -1117,8 +1109,6 @@ const HELP = [
   '      --dry-run        print the Claude Code command and exit',
   '  -v, --version        show the version',
   '  -h, --help           show this help',
-  '',
-  'Projects, profiles and settings are shared with the Better Claude window app.',
 ].join('\n');
 
 function parseArgs(argv) {
@@ -1163,16 +1153,6 @@ function commandLine(spec) {
   return ['claude', ...spec.args].map(q).join(' ');
 }
 
-const APP_DIR = path.resolve(__dirname, '..');
-const APP_EXE = path.join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe');
-
-function openApp(project) {
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE; // even an empty value would start Electron as plain Node
-  const child = spawn(APP_EXE, [APP_DIR, ...(project ? [project] : [])], { detached: true, stdio: 'ignore', env });
-  child.unref();
-}
-
 function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) { console.log(HELP); return; }
@@ -1206,7 +1186,6 @@ function main() {
 
   const build = (opts) => {
     const { spec } = core.buildLaunch(opts);
-    spec.shellAfterExit = false; // you are already in your own shell
     return spec;
   };
 
@@ -1233,7 +1212,7 @@ function main() {
   }
 
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    console.error('The Better Claude console needs an interactive terminal. Use --yes or --dry-run in scripts.');
+    console.error('bcc needs an interactive terminal. Use --yes or --dry-run in scripts.');
     process.exitCode = 1;
     return;
   }
@@ -1264,12 +1243,11 @@ function main() {
 
   const S = createState({
     config, env: st.env, userEffort: st.userEffort, projects: st.projects, cwd: process.cwd(),
-    version: st.version, hasApp: fs.existsSync(APP_EXE), userCodeMode: st.userCodeMode,
+    version: st.version, userCodeMode: st.userCodeMode,
     actions: {
       save: (patch) => core.saveConfig(patch),
       projectContext: (p) => core.projectContext(p),
       createProject: (opts) => core.createProject(opts),
-      openApp,
       exit: (code) => { teardown(); process.exit(code); },
       launch: (opts) => {
         let spec;

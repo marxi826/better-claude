@@ -1,64 +1,46 @@
 'use strict';
-// Creates Start Menu and Desktop shortcuts for the window app, and the terminal
-// commands: "better-claude" (window app) and "bcc" / "better-claude-cli" (console).
-//   npm run install-app    install (after "npm install")
-//   npm run remove-app     remove everything this script created
+// Installs the bcc command for a cloned copy of Better Claude (npm install -g needs none of this).
+// It puts bcc and better-claude-cli in ~/.local/bin, running src/cli.js from this folder.
+// It also removes what the window app of version 1 left behind.
+//   npm run install-bcc    install
+//   npm run remove-bcc     remove everything this script created
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
 const appDir = path.resolve(__dirname, '..');
-const electron = path.join(appDir, 'node_modules', 'electron', 'dist', 'electron.exe');
 const icon = path.join(appDir, 'assets', 'icon.ico');
 const cliScript = path.join(appDir, 'src', 'cli.js');
 const remove = process.argv.includes('--remove');
 
-function shellFolder(name) {
-  return execFileSync('powershell.exe', ['-NoProfile', '-Command', '[Environment]::GetFolderPath("' + name + '")'], { encoding: 'utf8' }).trim();
-}
-const links = ['Programs', 'Desktop'].map(shellFolder).filter(Boolean).map((dir) => path.join(dir, 'Better Claude.lnk'));
 const binDir = path.join(os.homedir(), '.local', 'bin');
-const guiShim = path.join(binDir, 'better-claude.cmd');
 const consoleNames = ['bcc', 'better-claude-cli'];
 const consoleFiles = consoleNames.flatMap((n) => [path.join(binDir, n + '.exe'), path.join(binDir, n + '.cmd')]);
 
+function shellFolder(name) {
+  return execFileSync('powershell.exe', ['-NoProfile', '-Command', '[Environment]::GetFolderPath("' + name + '")'], { encoding: 'utf8' }).trim();
+}
+
+// The window app (version 1) added Start menu and desktop shortcuts, a "better-claude" command,
+// and optionally a right-click entry for folders. They point at files that are gone now.
+function removeWindowApp() {
+  const links = ['Programs', 'Desktop'].map(shellFolder).filter(Boolean).map((dir) => path.join(dir, 'Better Claude.lnk'));
+  for (const f of [...links, path.join(binDir, 'better-claude.cmd')]) if (fs.existsSync(f)) { fs.unlinkSync(f); console.log('removed', f); }
+  for (const key of ['HKCU\\Software\\Classes\\Directory\\shell\\BetterClaude', 'HKCU\\Software\\Classes\\Directory\\Background\\shell\\BetterClaude']) {
+    try { execFileSync('reg.exe', ['delete', key, '/f'], { stdio: 'ignore' }); console.log('removed', key); } catch { /* not there */ }
+  }
+}
+
+removeWindowApp();
 if (remove) {
-  for (const f of [...links, guiShim, ...consoleFiles]) if (fs.existsSync(f)) { fs.unlinkSync(f); console.log('removed', f); }
+  for (const f of consoleFiles) if (fs.existsSync(f)) { fs.unlinkSync(f); console.log('removed', f); }
   process.exit(0);
 }
-
-if (!fs.existsSync(electron)) {
-  const fetch = path.join(appDir, 'node_modules', 'electron', 'install.js');
-  if (!fs.existsSync(fetch)) {
-    console.error('Run "npm install" in ' + appDir + ' first.');
-    process.exit(1);
-  }
-  console.log('Downloading Electron for the window app, about 100 MB...');
-  execFileSync(process.execPath, [fetch], { stdio: 'inherit' });
-}
-
-// ---- window app: shortcuts + "better-claude" command
-const ps = (s) => "'" + s.replace(/'/g, "''") + "'";
-for (const lnk of links) {
-  const script = [
-    '$s = (New-Object -ComObject WScript.Shell).CreateShortcut(' + ps(lnk) + ')',
-    '$s.TargetPath = ' + ps(electron),
-    '$s.Arguments = ' + ps('"' + appDir + '"'),
-    '$s.WorkingDirectory = ' + ps(appDir),
-    '$s.IconLocation = ' + ps(icon),
-    '$s.Description = ' + ps('Launch Claude Code with a prompt profile tuned to the model'),
-    '$s.Save()',
-  ].join('; ');
-  execFileSync('powershell.exe', ['-NoProfile', '-Command', script], { stdio: 'inherit' });
-  console.log('shortcut', lnk);
-}
 fs.mkdirSync(binDir, { recursive: true });
-fs.writeFileSync(guiShim, '@echo off\r\nstart "" "' + electron + '" "' + appDir + '" %*\r\n');
-console.log('command ', guiShim);
 
-// ---- console version: a tiny native bcc.exe when the Windows C# compiler exists
-// (a .cmd shim can show "Terminate batch job (Y/N)?" after Ctrl+C), else a .cmd.
+// A tiny native bcc.exe when the Windows C# compiler exists (a .cmd shim can show
+// "Terminate batch job (Y/N)?" after Ctrl+C), else a .cmd.
 const csc = path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
 const source = [
   'using System;',
@@ -97,7 +79,7 @@ if (fs.existsSync(csc) && !/"/.test(process.execPath + cliScript)) {
   const exe = path.join(tmp, 'bcc.exe');
   fs.writeFileSync(src, source);
   try {
-    execFileSync(csc, ['/nologo', '/target:exe', '/optimize+', '/out:' + exe, '/win32icon:' + icon, src], { stdio: 'pipe' });
+    execFileSync(csc, ['/nologo', '/target:exe', '/optimize+', '/out:' + exe, ...(fs.existsSync(icon) ? ['/win32icon:' + icon] : []), src], { stdio: 'pipe' });
     for (const n of consoleNames) {
       const target = path.join(binDir, n + '.exe');
       try { fs.copyFileSync(exe, target); } catch (e) {

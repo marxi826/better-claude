@@ -1,7 +1,6 @@
 {
   "name": "better-claude",
-  "productName": "Better Claude",
-  "version": "1.6.0",
+  "version": "2.0.0",
   "description": "Launcher for Claude Code: pick a project and a model, and start with a prompt profile tuned to that model.",
   "keywords": [
     "claude",
@@ -20,7 +19,6 @@
   "license": "MIT",
   "author": "marxi826",
   "private": true,
-  "main": "src/main.js",
   "bin": {
     "bcc": "src/cli.js",
     "better-claude-cli": "src/cli.js"
@@ -37,14 +35,10 @@
     "win32"
   ],
   "scripts": {
-    "start": "electron .",
     "cli": "node src/cli.js",
     "test": "node --test \"test/*.test.js\"",
-    "install-app": "node scripts/install.js",
-    "remove-app": "node scripts/install.js --remove",
+    "install-bcc": "node scripts/install.js",
+    "remove-bcc": "node scripts/install.js --remove",
     "icon": "node scripts/make-icon.js"
-  },
-  "devDependencies": {
-    "electron": "^45.7.0"
   }
 }

@@ -261,7 +261,6 @@ function ask({ claude, workDir, ...input }, { timeout = 240000, effort = EFFORT 
   const args = ['-p', '--model', MODEL, '--effort', effort, '--safe-mode', '--tools', '', '--no-session-persistence',
     '--system-prompt-file', instructions, '--output-format', 'json', '--json-schema', JSON.stringify(schemaFor(input.own, input.change))];
   const env = { ...process.env, CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0' };
-  delete env.ELECTRON_RUN_AS_NODE;
   const child = spawnClaude(claude, args, { cwd: workDir, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let cancelled = false;
   const done = new Promise((resolve, reject) => {
