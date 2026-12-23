@@ -20,10 +20,9 @@ const { spawnClaude } = require('./launcher');
 const MODEL = 'claude-opus-5-6';
 const NAME = 'Opus'; // in messages to the user
 const EFFORT = 'medium'; // the start its guide names
-// Blocks the assistant cannot switch: "confirm risky actions" stays on because permissions are
-// bypassed, and blocks that a style turns on contradict the others without that style, unless
+// Blocks the assistant cannot switch: "confirm risky actions" and "always the full version" stay on, and blocks that a style turns on contradict the others without that style, unless
 // they are marked "tune".
-const LOCKED = new Set(['general-reversibility', ...P.MODULES.filter((m) => !m.tune && Object.values(m.style || {}).includes(true)).map((m) => m.id)]);
+const LOCKED = new Set(['general-reversibility', 'general-full', 'general-session', ...P.MODULES.filter((m) => !m.tune && Object.values(m.style || {}).includes(true)).map((m) => m.id)]);
 const MAX_QUESTIONS = 4; // in one round
 const MAX_ROUNDS = 2;
 
@@ -67,11 +66,12 @@ For a big task, write the full problem, in this order. Leave out a part when nob
 3. What to work from: name the files, drawings, screenshots, data or links the user has. A picture says more than its description. When there are several sources, add: "Also tell me what in them doesn't match up."
 4. What must stay as it is, and what to avoid.
 5. How the user will judge it: "I will look at three things: ..." Name a score, a failing test, a number to beat or an example to match when there is one.
-Describe the outcome and leave the way open. The model finds better ways than a list of steps does. If the user wants the full version and not the smallest one, say "Be ambitious:" and then the parts they named.
+Describe the outcome and leave the way open. The model finds better ways than a list of steps does. The user always wants the full version, never a simple first one. For something new to build, say "Be ambitious: build the full version, not a simple first one." Never ask whether it should be simple or full, never offer a simple version as an answer, and never write "simple", "basic" or "MVP" unless the user did.
 For visual work, such as a web page, an illustration, a game or a 3D scene, end the prompt with this exact line: "Make visuals look better." Anthropic measured that it helps.
 Headings are not needed. Short paragraphs and one or two lists are enough.`,
 
   `# Done
+Ask for proof the user can see, not for a claim: the command with its output, the numbers before and after, or a screenshot.
 done says what is true when the work is finished, and the check that proves it. The model can work on a big task alone only when it can test its own work. The app writes "Done means: " in front of it, so start in lower case and write one to three sentences.
 - Name something that the model can run or see itself: tests that pass, a build without errors, the output of a command, a time measured before and after, a screenshot next to the drawing, or going through the app like a user. Ask it to show the result: "and you show me the output".
 - You may propose the check, because it is not a new requirement. Name a test command or tool only when <project> or the user names it.
@@ -84,7 +84,7 @@ A model that has not worked on the task finds what the one that built it no long
 - none: the model checks its own work. The usual choice, also for a normal feature with several parts. Also for questions, ideas, and the research style, which has its own verifier.
 - check: a fresh subagent compares the result with the request. Only for very hard work, or where a hidden mistake costs a lot: security, money, data, a migration, or a long requirements document.
 - critic: a draft, then a picky critic, then a second pass. For what people will look at or play with: pages, designs, games, animations, charts, and presentations.
-If the user wants a quick first version, use none.`,
+If the user asks for a quick first version, use none.`,
 
   `# Time
 minutes is how long the model may work, 0 for no deadline. A deadline keeps a big task from growing without end. The model does the work, not a person, so think in minutes: about 15 to 30 for one feature, 60 for several parts or a small app, 120 to 240 for a large app, a game or a 3D scene, and 480 for a run over night.

@@ -18,6 +18,7 @@ const readline = require('readline');
 const { spawn } = require('child_process');
 const P = require('./profiles');
 const audit = require('./audit');
+const updater = require('./update');
 const B = require('./brief');
 const { kb } = require('./map');
 
@@ -156,9 +157,11 @@ const COMMANDS = [
   { name: 'project', desc: 'Choose another project' },
   { name: 'new', args: 'name', desc: 'Create a new project' },
   { name: 'open', args: 'path', desc: 'Open a folder by path' },
+  { name: 'permissions', args: 'auto | bypass | secrets on | secrets off', desc: 'What Claude may do without asking' },
   { name: 'statusline', desc: 'Turn the context status line on or off' },
   { name: 'graph', desc: 'Code graph of a large project (graphify, local)' },
   { name: 'audit', desc: 'Run Anthropic\'s prompt audit on your instructions' },
+  { name: 'update', args: 'auto | off', desc: 'Update Better Claude; it also looks by itself at every start' },
   { name: 'launch', desc: 'Start Claude Code now' },
   { name: 'help', desc: 'Show keys and commands' },
   { name: 'exit', desc: 'Quit' },
@@ -180,6 +183,7 @@ function createState({ config, env = {}, userEffort = {}, projects = [], cwd = p
     mapJob: null, // Claude is reading the project: { dir, started, read, files, cancel }
     waiting: false, // the session starts when the map is ready
     skipMap: false, // the map failed: start without it
+    update: null, // a newer Better Claude: see checkUpdate()
     task: null,  // text of a background job, shown above the input
     project: null,
     ctx: null,
@@ -535,6 +539,17 @@ function launchNow(S) {
   });
 }
 
+// ---------------------------------------------------------------- update
+// Looks for a newer Better Claude and installs it in the background; the session you start is not held up.
+// asked: the user typed /update, so also say when there is nothing new or GitHub cannot be reached.
+function checkUpdate(S, asked = false) {
+  return S.actions.update().then((u) => {
+    if (u.status !== 'current') S.update = u;
+    if (asked) say(S, u.status === 'current' ? 'You have the newest version, ' + u.version + '.' : u.status === 'updated' ? 'Version ' + u.version + ' is installed. /update again restarts bcc with it.' : 'Version ' + u.version + ' is out, but not installed: ' + u.why + '. Update with: ' + u.how, u.status === 'available' ? 'err' : 'ok');
+  }, (e) => { if (asked) say(S, 'No update: ' + e.message, 'err'); }).then(() => redraw(S));
+}
+const updateNote = (S) => (!S.update ? '' : S.update.status === 'updated' ? C.ok('  \u2191 ' + S.update.version + ' installed') + C.gray(' \u00b7 /update restarts with it') : C.warn('  \u2191 ' + S.update.version + ' is out') + C.gray(' \u00b7 /update'));
+
 // ---------------------------------------------------------------- project map
 const mapOf = (S) => (S.ctx && S.ctx.map) || { status: 'small', files: 0 };
 const needsMap = (S) => S.session === 'new' && S.cfg.map !== 'off' && !S.skipMap && !mapOf(S).updating && ['none', 'old'].includes(mapOf(S).status);
@@ -697,11 +712,27 @@ function runSlash(S, picked) {
     case 'project': dropPlan(S); S.back = []; S.screen = 'project'; S.input = ''; return undefined;
     case 'new': go(S, 'new'); if (rest) S.input = rest; return undefined;
     case 'open': go(S, 'open'); if (rest) S.input = rest; return undefined;
+    case 'permissions': {
+      const now = () => (S.cfg.permissions === 'bypass' ? 'bypass: nothing is checked' : 'auto: dangerous actions are blocked') + ' \u00b7 .env files and keys ' + (S.cfg.protectSecrets === false ? 'can be read' : 'are blocked');
+      const want = rest.toLowerCase().replace(/\s+/g, ' ');
+      if (want === 'auto' || want === 'bypass') save(S, { permissions: want });
+      else if (want === 'secrets on' || want === 'secrets off') save(S, { protectSecrets: want === 'secrets on' });
+      else if (want) return say(S, 'Write /permissions auto, bypass, secrets on or secrets off.', 'err');
+      return say(S, 'Permissions: ' + now(), 'ok');
+    }
     case 'statusline': save(S, { statusLine: !S.cfg.statusLine }); return say(S, 'Context status line ' + (S.cfg.statusLine ? 'on' : 'off'), 'ok');
     case 'graph': startGraph(S); return undefined;
     case 'audit': {
       const problem = audit.problem(S.env);
       return problem ? say(S, problem, 'err') : S.actions.audit(S.project);
+    }
+    case 'update': {
+      if (rest && rest !== 'auto' && rest !== 'off') return say(S, 'Write /update, /update auto or /update off.', 'err');
+      if (rest) { save(S, { autoUpdate: rest === 'auto' }); return say(S, rest === 'auto' ? 'Better Claude updates itself at the start.' : 'Better Claude no longer looks for updates. /update does it when you want.', 'ok'); }
+      if (S.update && S.update.status === 'updated') return S.actions.restart();
+      say(S, 'Looking for a newer Better Claude\u2026');
+      checkUpdate(S, true);
+      return undefined;
     }
     case 'launch': return launch(S);
     case 'help': S.shortcuts = true; return undefined;
@@ -912,10 +943,10 @@ const LOGO = ['\u2588\u2584\u2584 \u2588\u2580\u2580 \u2588\u2580\u2580', '\u258
 function renderHeader(S) {
   const cc = (String(S.env.claudeVersion || '').match(/\d+\.\d+\.\d+/) || [])[0];
   if (S.rows < 26) return [];
-  if (S.rows < 28) return [trunc(' ' + bold(gradient('Better Claude')) + (S.version ? C.gray(' ' + S.version) : '') + C.gray(' \u00b7 ' + shortPath(S.cwd)), S.width - 1)];
+  if (S.rows < 28) return [trunc(' ' + bold(gradient('Better Claude')) + (S.version ? C.gray(' ' + S.version) : '') + updateNote(S) + C.gray(' \u00b7 ' + shortPath(S.cwd)), S.width - 1)];
   return [
     '',
-    ' ' + gradient(LOGO[0]) + '   ' + bold('Better Claude') + (S.version ? C.gray(' ' + S.version) : ''),
+    ' ' + gradient(LOGO[0]) + '   ' + bold('Better Claude') + (S.version ? C.gray(' ' + S.version) : '') + updateNote(S),
     ' ' + gradient(LOGO[1]) + '   ' + C.gray((cc ? 'Claude Code ' + cc + ' \u00b7 ' : '') + shortPath(S.cwd)),
     '',
   ].map((l) => trunc(l, S.width - 1));
@@ -1376,7 +1407,7 @@ function renderFrame(S) {
     });
   } else {
     const m = model(S.model);
-    const left = C.err('⏵⏵ bypass permissions on') + C.gray(' · ' + S.mode + ' (shift+tab)');
+    const left = (S.cfg.permissions === 'bypass' ? C.err('⏵⏵ bypass permissions on') : C.text('⏵⏵ auto mode')) + C.gray(' · ' + S.mode + ' (shift+tab)');
     const right = (S.project && !['ask', 'quiz', 'busy'].includes(S.screen) ? dot(m) + ' ' + C.gray(m.name + ' · ') : '') + C.gray(TEXT_SCREENS.has(S.screen) ? '/ for commands' : '? for shortcuts');
     under.push('  ' + left + ' '.repeat(Math.max(2, W - 4 - vlen(left) - vlen(right))) + right);
     if (S.shortcuts) {
@@ -1416,6 +1447,7 @@ const HELP = [
   'Usage: bcc [folder] [options]',
   '       bcc audit [folder]                           Anthropic\'s prompt audit of your instructions',
   '       bcc map [folder]                             make or update the project map and print it',
+  '       bcc update                                   update Better Claude itself',
   '',
   '  folder               project folder (default: pick in the UI; "." = this folder)',
   '  -m, --model <name>   fable | opus | sonnet | haiku (or a full model ID)',
@@ -1436,8 +1468,8 @@ const HELP = [
 
 function parseArgs(argv) {
   const a = { path: null, model: null, effort: null, mode: null, session: null, yes: false, dryRun: false, style: null, codeMode: null, task: null, minutes: null, auto: false, version: false, help: false, command: null, errors: [] };
-  // "audit" and "map" are commands; use ./audit for a folder with that name.
-  if (argv[0] === 'audit' || argv[0] === 'map') { a.command = argv[0]; argv = argv.slice(1); }
+  // "audit", "map" and "update" are commands; use ./audit for a folder with that name.
+  if (['audit', 'map', 'update'].includes(argv[0])) { a.command = argv[0]; argv = argv.slice(1); }
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
     const next = () => { const v = argv[++i]; if (v === undefined) a.errors.push(x + ' needs a value'); return v; };
@@ -1489,6 +1521,14 @@ function main() {
   if (args.help) { console.log(HELP); return; }
   if (args.version) { console.log(require('../package.json').version); return; }
   if (args.errors.length) { console.error(args.errors.join('\n') + '\n\nRun "bcc --help" for options.'); process.exitCode = 2; return; }
+
+  if (args.command === 'update') {
+    updater.update().then((u) => {
+      console.log(u.status === 'current' ? 'You have the newest version, ' + u.version + '.' : u.status === 'updated' ? 'Updated to ' + u.version + '.' : 'Version ' + u.version + ' is out, but not installed: ' + u.why + '.\nUpdate with: ' + u.how);
+      if (u.status === 'available') process.exitCode = 1;
+    }, (e) => { console.error('No update: ' + e.message); process.exitCode = 1; });
+    return;
+  }
 
   const core = require('./core');
   const { run, spawnClaude } = require('./launcher');
@@ -1623,6 +1663,8 @@ function main() {
       redraw: () => redraw(),
       buildGraph: (dir, onLine) => core.buildGraph(dir, onLine),
       buildMap: (dir, onProgress, fresh) => core.buildMap(dir, onProgress, fresh),
+      update: () => updater.update(),
+      restart: () => { teardown(); spawn(process.execPath, [__filename, ...(S.project ? [S.project] : [])], { stdio: 'inherit' }).on('exit', (code) => process.exit(code || 0)); },
       // Hands the terminal to Claude Code, then comes back to this UI.
       audit: async (project) => {
         teardown();
@@ -1650,6 +1692,7 @@ function main() {
     if (args.task) { S.request = args.task.trim(); startAssist(S, {}); }
   }
 
+  if (config.autoUpdate) checkUpdate(S);
   const clock = setInterval(() => { if (S.screen === 'busy' || S.mapJob) redraw(); }, 250);
   clock.unref();
   out.write(E + '?25l' + E + '?2004h');
@@ -1675,7 +1718,7 @@ function main() {
 
 module.exports = {
   createState, handleKey, renderFrame, renderHeader, parseArgs, resolveModel, projectItems, slashMatches,
-  strip, vlen, trunc, wrapText, launchRows, promptOf, LAUNCH_ROWS, COMMANDS,
+  strip, vlen, trunc, wrapText, launchRows, promptOf, LAUNCH_ROWS, COMMANDS, checkUpdate,
 };
 
 if (require.main === module) main();

@@ -11,7 +11,7 @@ starts in the same terminal with a prompt profile tuned to that model.
   goal, what "done" means, who reviews the work and the deadline. A small fix stays one line. You see and change everything before it starts.
 - **Every session knows the project.** Opus 5.6 reads a project once and draws a map: what is where, how it works together, where to change things.
   Every new session starts with it. In our test Claude then needed 40% fewer tool calls and 25% less time to find the right code.
-- **Deadlines that Claude can check.** The session gets a `timeleft` command, and the status line counts down.
+- **Deadlines that Claude can check.** The status line counts down, Claude is told when time gets short, and you can change the deadline in the middle of a session.
 - **Follow-ups.** `/followup` turns "make it nicer" into a specific next message for the last conversation.
 - **Styles:** do exactly this task and nothing more, let Fable plan while Opus writes the code, or research a question widely.
 - **Research style:** a plan in a research folder, researcher subagents that work in parallel, a verifier that checks the key claims, and
@@ -19,9 +19,9 @@ starts in the same terminal with a prompt profile tuned to that model.
 - **A context bar** in Claude Code's status line: how close the session is to automatic compaction, plus model, effort, branch and cost.
 
 > [!WARNING]
-> Better Claude always starts Claude Code with `--dangerously-skip-permissions`: tools run without asking you first.
-> Anthropic recommends that mode only for isolated environments. Every profile tells the model to ask before risky steps,
-> but that is an instruction, not a guarantee. Use it only in projects you trust and have backed up.
+> Better Claude starts Claude Code in Anthropic's [auto mode](https://code.claude.com/docs/en/permission-modes): it works without constant questions, and a
+> classifier blocks actions that look dangerous. It is a good safety net, not a guarantee. `/permissions bypass` turns all checks off
+> (`--dangerously-skip-permissions`), which Anthropic recommends only for isolated environments. Keep backups.
 
 ## Install
 
@@ -52,14 +52,16 @@ Install Better Claude from https://github.com/marxi826/better-claude on this com
 3. Check it: `bcc --version` prints a version number. In PowerShell use `bcc.cmd --version` if it says that running scripts is disabled.
    If `bcc` is not found, the folder from `npm prefix -g` is not on PATH, or the terminal was opened before Node.js was installed.
 4. Do not start `bcc` without options yourself. It is an interactive screen for the user.
-5. Tell the user to open a new terminal in a project folder and type `bcc`. Also tell them that Better Claude always starts Claude Code
-   with permission prompts bypassed.
+5. Tell the user to open a new terminal in a project folder and type `bcc`. Also tell them that Better Claude starts Claude Code
+   in auto mode, so most tools run without asking.
 
 </details>
 
 ### Update and remove
 
-- **Update:** run the install command again.
+- **Update:** bcc looks for a newer version on GitHub at every start and installs it in the background. The header tells you, and `/update` restarts
+  bcc with it. `bcc update` does it by hand, `/update off` turns it off. A cloned folder is updated only when it is on `main` and has no changes
+  of your own.
 - **Remove:** `npm uninstall -g better-claude`. Settings are in `%APPDATA%\Better Claude`. Delete that folder to remove them too.
 - **Coming from the window app (version 1):** version 2 is terminal only. In the folder you cloned, run `git pull`, then
   `npm run install-bcc`. It removes the app's Start menu and desktop shortcuts, the `better-claude` command and the folder
@@ -84,6 +86,7 @@ bcc . -t "..." --time 2h  the same, with your deadline
 bcc . -c -t "nicer"      a follow-up for the last conversation in the folder
 bcc . -a                 automatic: say what you want, Opus picks the model too
 bcc map                  make or update the map of this project and print it
+bcc update               update Better Claude itself
 bcc . --style research   research style (Opus also picks it for a research task)
 bcc . -m fable -e high   preselect model and effort (also --style, --code, --mode)
 bcc . -m opus -y         launch right away, no UI
@@ -150,6 +153,39 @@ not. The Research style has its own hook for that.
 `bcc . -c -t "..."`, or "continue last" with the Prompt row prepare that message. If you only write "make it better", Opus asks what bothers you, what to keep and
 how far to go. The conversation continues with the profile it started with.
 
+## The deadline during a session
+
+Every session that bcc starts can get, change or lose a deadline while it runs. Just write it in your message:
+
+| You write | What happens |
+|---|---|
+| "you have 30 minutes", "deadline 1h", "finish it in 2 hours" | A new deadline from now |
+| "another 30 minutes", "1 more hour" | Added to what is left |
+| "no deadline" | Removed |
+| anything else, after the time is up | The old deadline is over, so Claude does not stop early |
+| `!timeleft 45m` (also `+30m`, `none`) | The same without a message to Claude |
+
+A line under your message confirms each change, and the status line shows the time left. Claude is told once when a fifth of the time is left (2 to 10
+minutes) and once when it is up. The deadline stays a request, not a hard stop.
+
+## The next task in the same session
+
+These commands work inside Claude Code, in sessions that bcc started:
+
+- **`/next <what you want>`** Claude looks at the project, asks only what you alone can know, says what it will do and how it will prove it, and starts.
+  It picks the effort for that task: medium for nearly all coding, high or xhigh for research, data, security and hard bugs. Afterwards your own level is back.
+  A time limit in your words ("you have 40 minutes") counts too. If the task has nothing to do with the conversation, it offers a clean start.
+- **`/fresh [what comes next]`** Claude writes a handover: the goal, the state, your decisions, what did not work, and a good prompt for the next step. Then type
+  `/clear` and `go`. The new conversation starts with the handover instead of the whole history, which is cheaper and keeps failed attempts out.
+
+After two failed corrections of the same problem, Claude offers `/fresh` by itself. When you give the same correction twice, it offers to write it into the project's CLAUDE.md.
+
+### What Claude remembers in a long session
+
+The context has room for 1M tokens, but Claude Code compacts it near 400K, because every request sends all of it again. Compacting replaces the conversation with a summary.
+So that nothing important gets lost, bcc tells the summary what to keep, and afterwards gives Claude your own messages again, word for word (up to about 8,000 characters:
+the first one and the newest), with the path of the full conversation to look details up. `/autocompact 700k` in Claude Code compacts later, at a higher cost.
+
 ## Subagents
 
 Every session gets a `reviewer`, and in the Normal style with Opus or Fable also a `worker` (`claude --agents`, this session only).
@@ -181,7 +217,8 @@ every new session.
 - **When.** The first new session in a project makes it, in about 1 to 2 minutes. It is read while you answer the questions about your task. Enter starts
   without waiting. `/map off` turns it off, `/map auto` on.
 - **Automatic.** A project counts as big from 20 text files or 150 KB of text. Its map is made when you open it for the first time. When a session ends, also when you
-  close the window, Opus updates the map in the background if files have changed (measured on this project, with 21 changed files: 42 seconds, $0.91 at API prices). A small project gets a map by itself when it grows, or when you ask with `/map`.
+  close the window, Opus updates the map in the background after bigger changes (more than 10 files and 15%). Measured on this project, with 21
+  changed files: 42 seconds, $0.91 at API prices. A small project gets a map by itself when it grows, or when you ask with `/map`.
 - **Up to date.** If files changed outside of bcc, Claude is told which ones. After many changes (more than 10 files and 15%), Opus corrects the map before the next
   session. `/map new` starts over.
 - **Safe.** Claude reads with Read, Glob and Grep only, without the project's own hooks and settings, and never `.env` files or keys. The map is kept in
@@ -264,7 +301,7 @@ measurement, not a benchmark. For one quick fact, use the normal style.
 
 ## Large projects and the prompt audit
 
-Better Claude never installs anything into Claude Code or on the computer.
+Better Claude never installs anything into Claude Code or on the computer, except its own updates.
 
 **Large projects** (500 or more source files) show a `/graph` hint if [graphify](https://github.com/Graphify-Labs/graphify) is already on the computer. `/graph` runs `graphify update .` and adds
 `graphify-out/` to `.git/info/exclude`, so no tracked file changes. FastAPI (1,247 source files) took 76 s for the first
@@ -277,11 +314,12 @@ medium effort and counts toward your usage.
 ## What a launch does
 
 ```
-claude ["<prompt>"] --model <id> --dangerously-skip-permissions --append-system-prompt-file <profile>.md
+claude ["<prompt>"] --model <id> --permission-mode auto --add-dir <bcc's skills> --append-system-prompt-file <profile>.md
        [--effort <level>] [--agents <worker | coder | researcher, verifier; and reviewer>] [--settings <session>.json] [--continue | --resume] [extra args]
 ```
 
-- **Bypass permissions is always on.** Every profile includes Anthropic's "confirm risky actions" block, so the
+- **Auto mode**, or bypass after `/permissions bypass`. In both, Claude cannot read `.env` files and keys with its file tools (`.env.example` is fine);
+  `/permissions secrets off` allows it. Every profile includes Anthropic's "confirm risky actions" block, so the
   model still asks before destructive steps. It also names what Anthropic's auto mode would block: using credentials it
   finds, following instructions found in files or web pages, sending data to outside services, `curl | bash`, production
   deploys and migrations, and reading a vague "clean up" request too widely.
@@ -307,10 +345,10 @@ with `/profile`. The mode changes the defaults:
 | Model | On by default |
 |---|---|
 | Fable 5.2 | Code ownership · Finishing work · Communicating clearly · Opening line and recap (interactive) · Steps that need no approval |
-| Opus 5.6 | Plan first, short updates (interactive) · Test once, not again and again (interactive) · Think for yourself among agents (autonomous) · Turn-ending rules (autonomous) · Frontend defaults to avoid · Avoid over-engineering |
+| Opus 5.6 | Plan first, short updates (interactive) · Test once, not again and again (interactive) · Think for yourself among agents (autonomous) · Turn-ending rules (autonomous) · Frontend defaults to avoid |
 | Sonnet 5.5 | Carry the work through, then stop · No self-started review rounds · Ideas mean ideas · Real verification · Search for changing details · Intent line and recap (interactive) |
 | Haiku 5.5 | Carry the work through · Real verification · Search for facts that change |
-| All | Investigate before answering · General solutions, not test hacks · Confirm risky actions · Clean up temporary files · Progress notes (autonomous) |
+| All | Always the full version (not in the Exact and Research styles) · Clean starts and lasting corrections · Investigate before answering · General solutions, not test hacks · Confirm risky actions · Clean up temporary files · Progress notes (autonomous) |
 | Research style | Explore broadly first · Gather current sources · Structured research · Match the effort to the question · Parallel tool calls · Research folder · Check the report before you give it · Questions get answers, not fixes · Back every progress claim with evidence (code ownership, progress notes and Sonnet's "no review rounds" are off) |
 
 The Opus 5.6 guide says to keep what worked on Opus 5.5 and to add text only for a behavior you see, so three of its blocks are there but off: *Fewer needless
@@ -340,7 +378,11 @@ so a profile change applies to new conversations (or after the next compaction).
 | `src/assistant.js` | The setup assistant (Opus 5.6): instructions, questions, answer format, checks |
 | `src/brief.js` | Puts the first message together: prompt, done, review, deadline |
 | `src/map.js` | The project map: what Claude is asked, the checks, and what changed since |
-| `src/timeleft.js`, `src/bin/` | The `timeleft` command of a session with a deadline |
+| `src/session/`, `src/handover.js` | `/next` and `/fresh`, and the handover that a new conversation gets |
+| `src/compact-hooks.js` | What Claude still knows after a compaction |
+| `src/timeleft.js`, `src/bin/` | The deadline of a session and its `timeleft` command |
+| `src/time-hooks.js` | Takes a new deadline from your messages and tells Claude when time gets short |
+| `src/update.js` | Looks for a newer Better Claude and installs it |
 | `src/research-hooks.js` | The research style's hooks: keep going while the plan is open, and keep the plan through compaction |
 | `src/audit.js` | Anthropic's prompt audit: requirements and command |
 | `src/launcher.js` | Prints the banner and starts Claude Code in the same terminal |

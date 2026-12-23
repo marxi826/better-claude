@@ -812,3 +812,38 @@ test('launch screen: every choice stays visible in a low window', () => {
     for (const row of ['Project', 'Map', 'Prompt', 'Launch Claude Code']) assert.ok(text.includes(row), row + ' at ' + rows);
   }
 });
+
+test('update: the header tells it, /update restarts, and a copy that cannot update says why', async () => {
+  const { S, saved } = fakeState();
+  let answer = { status: 'updated', version: '10.0.0' };
+  let restarts = 0;
+  S.actions.update = async () => answer;
+  S.actions.restart = () => { restarts++; };
+  await cli.checkUpdate(S);
+  assert.match(screenText(S), /10\.0\.0 installed/);
+  type(S, '/update'); key(S, 'return');
+  assert.strictEqual(restarts, 1);
+  S.update = null;
+  answer = { status: 'available', version: '10.0.0', why: 'this copy has changes of your own', how: 'git pull' };
+  await cli.checkUpdate(S, true);
+  assert.match(screenText(S), /changes of your own/);
+  type(S, '/update off'); key(S, 'return');
+  assert.ok(saved.some((x) => x.autoUpdate === false));
+  S.update = null; S.message = null;
+  S.actions.update = async () => { throw new Error('offline'); };
+  await cli.checkUpdate(S);
+  assert.doesNotMatch(screenText(S), /offline/);
+});
+
+test('/permissions switches auto and bypass and the block on secret files, and the footer shows the mode', () => {
+  const { S, saved } = fakeState();
+  assert.match(screenText(S), /auto mode/);
+  type(S, '/permissions bypass'); key(S, 'return');
+  assert.deepStrictEqual(saved.at(-1), { permissions: 'bypass' });
+  assert.match(screenText(S), /bypass permissions on/);
+  type(S, '/permissions secrets off'); key(S, 'return');
+  assert.deepStrictEqual(saved.at(-1), { protectSecrets: false });
+  const n = saved.length;
+  type(S, '/permissions maybe'); key(S, 'return');
+  assert.strictEqual(saved.length, n);
+});
