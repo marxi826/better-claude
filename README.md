@@ -5,10 +5,14 @@ starts in the same terminal with a prompt profile tuned to that model.
 
 ![bcc in the terminal](docs/console.png)
 
-- **Every model gets its own profile.** Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5 each get the prompt blocks that Anthropic's
+- **Every model gets its own profile.** Fable 5.2, Opus 5.6, Sonnet 5.5 and Haiku 5.5 each get the prompt blocks that Anthropic's
   guides recommend for them, added to Claude Code's own system prompt. You can switch every block on or off.
-- **Tuned for the task, if you want it.** Write what you want in your own words. Sonnet 5.5 adjusts the profile of your model for it, writes a
-  clear prompt, and shows you everything before it starts. With Automatic it also picks the model.
+- **A real brief instead of a quick prompt.** Write what you want in your own words. Opus 5.6 asks what only you can know, then writes the
+  goal, what "done" means, who reviews the work and the deadline. A small fix stays one line. You see and change everything before it starts.
+- **Every session knows the project.** Opus 5.6 reads a project once and draws a map: what is where, how it works together, where to change things.
+  Every new session starts with it. In our test Claude then needed 40% fewer tool calls and 25% less time to find the right code.
+- **Deadlines that Claude can check.** The session gets a `timeleft` command, and the status line counts down.
+- **Follow-ups.** `/followup` turns "make it nicer" into a specific next message for the last conversation.
 - **Styles:** do exactly this task and nothing more, let Fable plan while Opus writes the code, or research a question widely.
 - **Research style:** a plan in a research folder, researcher subagents that work in parallel, a verifier that checks the key claims, and
   hooks that keep long unattended analyses going until the plan is done. For web research and for analysis of your own project.
@@ -75,9 +79,12 @@ Install Better Claude from https://github.com/marxi826/better-claude on this com
 ```
 bcc                      pick the project and model in the UI
 bcc .                    this folder; then pick the model (a remembered model goes straight to launch)
-bcc . -t "fix the login"  Sonnet writes the prompt and tunes the profile; you approve it
-bcc . -a                 automatic: say what you want, Sonnet picks the model too
-bcc . --style research   research style (Sonnet also picks it for a research task)
+bcc . -t "fix the login"  Opus asks what it needs, writes the prompt and tunes the profile; you approve it
+bcc . -t "..." --time 2h  the same, with your deadline
+bcc . -c -t "nicer"      a follow-up for the last conversation in the folder
+bcc . -a                 automatic: say what you want, Opus picks the model too
+bcc map                  make or update the map of this project and print it
+bcc . --style research   research style (Opus also picks it for a research task)
 bcc . -m fable -e high   preselect model and effort (also --style, --code, --mode)
 bcc . -m opus -y         launch right away, no UI
 bcc . --dry-run          print the Claude Code command and exit
@@ -87,43 +94,122 @@ bcc --help               all options (-c continue, -r resume, --mode autonomous)
 
 Inside the UI: `↑↓` move, `enter` select, `1`–`9` quick pick, `←→` change a value, `esc` back,
 `shift+tab` switch interactive/autonomous mode, `?` shortcuts, `ctrl+c` clear input, then exit.
-Type `/` for commands: `/auto`, `/prompt`, `/model`, `/effort`, `/mode`, `/style`, `/code`, `/session`, `/profile` (switch blocks on and off),
+Type `/` for commands: `/auto`, `/prompt`, `/followup`, `/time`, `/map`, `/model`, `/effort`, `/mode`, `/style`, `/code`, `/session`, `/profile` (switch blocks on and off),
 `/project`, `/new`, `/open`, `/graph`, `/audit`, `/statusline`, `/launch`, `/help`, `/exit`.
 
 ## Your model, or Automatic
 
 **By default you choose the model**, and every other setting is yours too. Better Claude remembers the model per project.
 
-**Your model, tuned for the task:** open the Prompt row (`/prompt` or `bcc . -t "..."`) and write what you want
-in your own words. Claude Sonnet 5.5 at high effort then
+**Your model, with a prepared prompt:** open the Prompt row (`/prompt` or `bcc . -t "..."`) and write what you want
+in your own words. Claude Opus 5.6 at medium effort then
 
-1. asks up to three short questions, but only when the answer changes what gets built or researched. For research, that is often what a good
-   answer looks like;
-2. tunes the profile for this one task: the style, the mode and the prompt blocks. For example, a small fix gets the "Exact task" style, a review gets
-   the block "Questions get answers, not fixes", and "compare these three databases" gets the Research style. For research it also writes which
-   places in your project the model should explore (see [Research style](#research-style));
-3. writes the prompt in short, simple sentences (the spirit of ASD-STE100), as you would write it, and adds nothing you did not say;
-4. shows all of it, with the reason and your own setting next to each style or mode it changed. Enter starts the session. You can also type a change
-   ("normal style", "shorter prompt"), change the setup yourself, or use your own words as the prompt.
+1. judges the size. A small task gets no questions and a short prompt. For a big one it asks up to four short questions: what it is for, how you will
+   judge it, what must not change, how long it may take. A second round comes only when an answer opened something new. "Decide for me" is always an answer;
+2. writes the brief (see below), in short, simple sentences (the spirit of ASD-STE100), and adds no requirement you did not give. What it had to guess, it
+   says in the reason;
+3. tunes the profile for this one task: the style, the mode and the prompt blocks. For example, a small fix gets the "Exact task" style, and "compare
+   these three databases" gets the Research style. For research it also writes which places in your project the model should explore
+   (see [Research style](#research-style));
+4. shows all of it, with your own setting next to each style or mode it changed. Enter starts the session. `←→` changes the deadline and the review,
+   page up/down reads a long prompt. You can also type a change ("2 hours", "no critic", "also in Czech"), change the setup yourself, or use your own words.
 
-Your model, effort and code mode stay as they are. So do blocks you switched by hand, and a `--style` or `--mode` on the command line, unless you ask for
-a change on the review screen. The tuning is for this session only; your saved profile does not change.
+Your model and code mode stay as they are. The effort is chosen for the task only when yours is on `auto`: medium for building, high for research, data and
+hard bugs, xhigh for long open questions. An effort you picked stays. So do blocks you switched by hand, and a `--style`, `--mode` or `--time` on the command line, unless you
+ask for a change on the review screen. The tuning is for this session only; your saved profile does not change.
 
 **Automatic** is the fifth choice next to the models (key `5`, `/auto`, or `bcc . -a`). It is never the default and is not remembered.
-It works the same way, but Sonnet also picks the model, effort and code mode, and it starts from the standard profile, not from your own.
+It works the same way, but Opus also picks the model, effort and code mode, and it starts from the standard profile, not from your own.
 
-One call took 8 to 12 seconds in our tests and uses your Claude Code login, without tools, plugins or hooks. Sonnet sees your text, the folder name, the names
+One call took 5 to 13 seconds in our tests and uses your Claude Code login, without tools, plugins or hooks. Opus sees your text, the folder name, the names
 in the top folder and one level down (never `.env` files), whether the folder is a git repository, how many files of each type it has, and the npm
-package names, but no file contents. The block "Confirm risky actions"
-cannot be switched off this way.
+package names. When the project has a map, it sees that too, but no file contents. For a follow-up it also sees the message that Better Claude last prepared for the folder, which is kept in the
+settings file on your computer. The block "Confirm risky actions" cannot be switched off this way.
+
+![The review screen with the prompt, the deadline and the review](docs/review.png)
+
+### What is in a brief
+
+Anthropic's [Opus 5.6 playbook](https://claude.dev/blog/getting-the-most-out-of-opus-5-6/) says to hand over the full problem with a way to check the result,
+to say how much time there is, and to leave the way open. So the first message has these parts, and only the ones the task needs:
+
+| Part | What it says |
+|---|---|
+| Prompt | The goal and why, what the result must do, what to work from, what must stay the same, and how you will judge it. No steps, no "you are an expert". Visual work ends with "Make visuals look better.", which improved most visuals in Anthropic's tests |
+| Done means | The end state, and a check the model can run or see itself: tests, a build, times before and after, screenshots |
+| Review | *none* · *fresh reviewer*: a new subagent compares the result with your request · *picky critic*: a draft, a critique by a new subagent, and a second pass, two rounds at most. For what people will look at |
+| Deadline | "You have 2 hours from now (the command timeleft prints what is left)." It is a request, not a hard stop: the session is not ended for you. A `/goal` counts as reached when the time is up |
+
+In Autonomous mode the message also says that nobody will answer. When it has a "done", it starts as a
+[`/goal`](https://code.claude.com/docs/en/goal): Claude Code checks after every turn whether the goal is met and sends the model back to work when it is
+not. The Research style has its own hook for that.
+
+### Follow-ups
+
+"Prompts are rarely one-and-done", says the same playbook: the best results came from a second message with clear, specific points. `/followup`,
+`bcc . -c -t "..."`, or "continue last" with the Prompt row prepare that message. If you only write "make it better", Opus asks what bothers you, what to keep and
+how far to go. The conversation continues with the profile it started with.
+
+## Subagents
+
+Every session gets a `reviewer`, and in the Normal style with Opus or Fable also a `worker` (`claude --agents`, this session only).
+
+| Subagent | Model and effort | When |
+|---|---|---|
+| `worker` | Opus 5.6, medium | A longer task has parts that do not wait for each other. Two to four at the same time, with short briefs |
+| `reviewer` | Opus 5.6, xhigh | Very hard or risky work, when it is unclear that something behaves as it should, or when you ask. Not for every worker |
+| any other | medium, unless it has its own level | Claude Code's own subagents (`CLAUDE_CODE_SUBAGENT_EFFORT`). Under Fable they run on Opus 5.6 |
+
+Measured on one task, a library with five separate modules, with Opus 5.6 at high effort as the lead:
+
+| | Runs | Time | Cost | Hidden checks passed |
+|---|---|---|---|---|
+| Claude alone | 4 | 9 to 11.5 minutes | $2.09 to $2.71 | 26 of 26 |
+| With workers | 2 | 3.5 to 4 minutes | $2.20 to $2.41 | 26 of 26 |
+
+A small fix used no workers, and a wallet with real money got one review. Long briefs undo the gain: in two runs where the lead wrote page-long
+briefs, the workers took as long as Claude alone and cost twice as much.
+
+## Project map
+
+![The project map in bcc](docs/map.png)
+
+`/map`, the Map row, or `bcc map`. Opus 5.6 at medium effort reads the project and writes down what is where, how the parts work together, where to start
+for common changes, the commands, and what is easy to get wrong. Better Claude checks that every path exists, shows the map as a tree, and puts it into the prompt of
+every new session.
+
+- **When.** The first new session in a project makes it, in about 1 to 2 minutes. It is read while you answer the questions about your task. Enter starts
+  without waiting. `/map off` turns it off, `/map auto` on.
+- **Automatic.** A project counts as big from 20 text files or 150 KB of text. Its map is made when you open it for the first time. When a session ends, also when you
+  close the window, Opus updates the map in the background if files have changed (measured on this project, with 21 changed files: 42 seconds, $0.91 at API prices). A small project gets a map by itself when it grows, or when you ask with `/map`.
+- **Up to date.** If files changed outside of bcc, Claude is told which ones. After many changes (more than 10 files and 15%), Opus corrects the map before the next
+  session. `/map new` starts over.
+- **Safe.** Claude reads with Read, Glob and Grep only, without the project's own hooks and settings, and never `.env` files or keys. The map is kept in
+  `%APPDATA%\Better Claude\maps`, so nothing is added to your project.
+- **Not for** folders with fewer than 8 files, drives, the home folder, or more than 20,000 files.
+- With `-y`, a map that exists is used, but none is made. A conversation that goes on keeps the map it started with.
+
+**What it is worth.** We asked five "where do I change this?" questions, twice each, about a project with 1,468 files, with Opus 5.6 at medium effort:
+
+| | Time | Tool calls | Cost | Answer score |
+|---|---|---|---|---|
+| No map | 19.4 s | 9.5 | $0.25 | 8.1 of 10 |
+| Map by Sonnet 5.6, medium | 14.5 s | 6.4 | $0.17 | 8.1 |
+| Map by Opus 5.6, medium | 14.7 s | 5.7 | $0.15 | 8.2 |
+
+That map cost $1.79 to make at API prices ($0.58 with Sonnet), so it pays for itself after about 18 such questions. A blind check of all maps against the code ranked
+both Opus maps above both Sonnet maps, and found one or two wrong lines in each Opus map, so the prompt says that the files are the truth. High effort was not better
+than medium. This is a small test; other projects will differ.
+
+`/graph` is something else: a local code graph with [graphify](https://github.com/Graphify-Labs/graphify), see [Large projects](#large-projects-and-the-prompt-audit).
 
 ## Styles and code mode
 
 | Style | What it does |
 |---|---|
-| Normal | The model's tuned profile |
+| Normal | The model's tuned profile. With Opus or Fable, longer tasks are split over parallel workers. See Subagents below |
 | Exact task | Only what you asked for: Anthropic's scope and "avoid over-engineering" blocks on, code ownership off |
-| Fable plans, Opus codes | Fable 5.2 plans and reviews; a `coder` subagent on Opus 5.5 writes the code (`claude --agents`, this session only) |
+| Fable plans, Opus codes | Fable 5.2 plans and reviews; a `coder` subagent on Opus 5.6 writes the code (`claude --agents`, this session only) |
 | Research | Wide research and long analysis with a plan, researcher subagents and a verifier. Works with every model. See below |
 
 The team style is for big builds. On one small task (two functions with tests) it took 48 s and $1.64, against 28 s and $0.50 for Opus alone,
@@ -136,17 +222,17 @@ resumed with code mode on, so Better Claude never forces it off when you resume.
 ## Research style
 
 For questions you want answered widely: compare products or libraries, research a market or a topic, audit or analyze your own project,
-or read through a folder of documents. Pick it with `/style research` or `--style research`, or let Sonnet pick it.
+or read through a folder of documents. Pick it with `/style research` or `--style research`, or let Opus pick it.
 The result is a report with sources, not a code change.
 
 **What the model is told** (all from Anthropic's text, see [Profiles](#profiles)):
 
 - **Explore broadly first.** The Opus 5.5 guide's sentence for tasks whose information sits where the request does not say. The guide's list
   ("the emails, documents, spreadsheet tabs, and records") is replaced by the places in your project, for example
-  "the source files in src/, the tests in test/, the git history and the notes in docs/". Sonnet writes this list from the names in your folder.
-  Without Sonnet, Better Claude writes "the files and folders in this project", plus the git history and the graphify graph when they are there.
+  "the source files in src/, the tests in test/, the git history and the notes in docs/". Opus writes this list from the names in your folder.
+  Without it, Better Claude writes "the files and folders in this project", plus the git history and the graphify graph when they are there.
   When nothing in the folder can help, such as research on a market in an empty folder, the sentence is left out.
-- **Gather current sources.** The Sonnet 5.5 guide's search block, for every model. Sonnet switches it off when the answer is entirely in your
+- **Gather current sources.** The Sonnet 5.5 guide's search block, for every model. Opus switches it off when the answer is entirely in your
   project, such as an analysis of this codebase.
 - **Structured research**, **match the effort to the question** and **parallel tool calls**, from Anthropic's best practices and its
   [multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system): competing hypotheses with confidence levels;
@@ -159,7 +245,7 @@ The result is a report with sources, not a code change.
   key claims went to the verifier. The answer comes first, with a confidence for each finding and what is still unknown.
 
 **Two subagents for this session** (`claude --agents`): `researcher` on Sonnet 5.5 (one part of the question, writes its notes file,
-several at once) and `verifier` on Opus 5.5 (labels each claim VERIFIED, REFUTED, ESTIMATE or UNVERIFIABLE, adapted from the diverge
+several at once) and `verifier` on Opus 5.6 at xhigh effort (labels each claim VERIFIED, REFUTED, ESTIMATE or UNVERIFIABLE, adapted from the diverge
 verifier). Neither can start more agents.
 
 **Hooks for this session** (`--settings`, from `src/research-hooks.js`; they need Node.js on PATH):
@@ -185,14 +271,14 @@ Better Claude never installs anything into Claude Code or on the computer.
 build, 34 s for a refresh, and 82 MB of disk. It is never refreshed automatically: run `/graph` again after big changes.
 
 **Prompt audit:** `bcc audit [folder]` or `/audit` checks CLAUDE.md files, rules, skills, commands and agents for
-outdated or conflicting instructions. Claude reports first and asks before changing anything. It runs on Opus 5.5 at
+outdated or conflicting instructions. Claude reports first and asks before changing anything. It runs on Opus 5.6 at
 medium effort and counts toward your usage.
 
 ## What a launch does
 
 ```
 claude ["<prompt>"] --model <id> --dangerously-skip-permissions --append-system-prompt-file <profile>.md
-       [--effort <level>] [--agents <coder | researcher, verifier>] [--settings <session>.json] [--continue | --resume] [extra args]
+       [--effort <level>] [--agents <worker | coder | researcher, verifier; and reviewer>] [--settings <session>.json] [--continue | --resume] [extra args]
 ```
 
 - **Bypass permissions is always on.** Every profile includes Anthropic's "confirm risky actions" block, so the
@@ -200,10 +286,10 @@ claude ["<prompt>"] --model <id> --dangerously-skip-permissions --append-system-
   finds, following instructions found in files or web pages, sending data to outside services, `curl | bash`, production
   deploys and migrations, and reading a vague "clean up" request too widely.
 - **The profile is appended**, so Claude Code keeps its own system prompt and tools.
-- **Effort "Auto"** passes no flag, so your own Claude Code setting applies. The ★ marks the level Anthropic's guide suggests as a starting point
-  (for Fable 5.2: medium in Interactive mode, high in Autonomous mode). When you pick a level, Better Claude clears
+- **Effort "Auto"** passes no flag, so your own Claude Code setting applies. The launch screen names a level to start from: Anthropic's suggestion, and for Opus 5.6 in the Research style high, because on [Artificial Analysis](https://artificialanalysis.ai/models) (22 December 2026) it scored 71.9% against 62.4% for medium on Terminal-Bench Science, but about the same on coding (FrontierCode).
+  For Fable 5.2 it is medium in Interactive mode and high in Autonomous mode. With a prepared prompt, Opus picks the level. When you pick a level, Better Claude clears
   `CLAUDE_CODE_EFFORT_LEVEL` for that session, because Claude Code would otherwise let it win over `--effort`.
-- **Version check:** if your Claude Code is too old for the model or for code mode (Fable 5.2 needs 2.1.321, code mode
+- **Version check:** if your Claude Code is too old for the model or for code mode (Opus 5.6 needs 2.1.354, Fable 5.2 2.1.321, code mode
   2.1.323), bcc says so before you launch.
 - **Context status line:** each session gets a status line that shows the model, effort, a context bar, folder,
   git branch and cost. The bar uses Claude Code's own percentage, which counts toward automatic compaction (about
@@ -221,14 +307,19 @@ with `/profile`. The mode changes the defaults:
 | Model | On by default |
 |---|---|
 | Fable 5.2 | Code ownership · Finishing work · Communicating clearly · Opening line and recap (interactive) · Steps that need no approval |
-| Opus 5.5 | Intent, key updates, outcome first (interactive) · Turn-ending rules (autonomous only, as the guide says) · Frontend defaults to avoid · Avoid over-engineering |
+| Opus 5.6 | Plan first, short updates (interactive) · Test once, not again and again (interactive) · Think for yourself among agents (autonomous) · Turn-ending rules (autonomous) · Frontend defaults to avoid · Avoid over-engineering |
 | Sonnet 5.5 | Carry the work through, then stop · No self-started review rounds · Ideas mean ideas · Real verification · Search for changing details · Intent line and recap (interactive) |
 | Haiku 5.5 | Carry the work through · Real verification · Search for facts that change |
 | All | Investigate before answering · General solutions, not test hacks · Confirm risky actions · Clean up temporary files · Progress notes (autonomous) |
 | Research style | Explore broadly first · Gather current sources · Structured research · Match the effort to the question · Parallel tool calls · Research folder · Check the report before you give it · Questions get answers, not fixes · Back every progress claim with evidence (code ownership, progress notes and Sonnet's "no review rounds" are off) |
 
+The Opus 5.6 guide says to keep what worked on Opus 5.5 and to add text only for a behavior you see, so three of its blocks are there but off: *Fewer needless
+check-ins*, *Keep research focused* and *Full detail in written work*.
+
 Sources:
 [Fable 5.2](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2) ·
+[Opus 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6) ·
+[Opus 5.6 playbook](https://claude.dev/blog/getting-the-most-out-of-opus-5-6/) ·
 [Opus 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5) ·
 [Sonnet 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5) ·
 [Haiku 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5) ·
@@ -246,7 +337,10 @@ so a profile change applies to new conversations (or after the next compaction).
 | `src/cli.js` | The terminal UI and the command-line options (`bcc`) |
 | `src/core.js` | Config, project list, context scan, building the launch |
 | `src/profiles.js` | Models, prompt blocks and the composer |
-| `src/assistant.js` | The setup assistant (Sonnet 5.5): instructions, answer format, checks |
+| `src/assistant.js` | The setup assistant (Opus 5.6): instructions, questions, answer format, checks |
+| `src/brief.js` | Puts the first message together: prompt, done, review, deadline |
+| `src/map.js` | The project map: what Claude is asked, the checks, and what changed since |
+| `src/timeleft.js`, `src/bin/` | The `timeleft` command of a session with a deadline |
 | `src/research-hooks.js` | The research style's hooks: keep going while the plan is open, and keep the plan through compaction |
 | `src/audit.js` | Anthropic's prompt audit: requirements and command |
 | `src/launcher.js` | Prints the banner and starts Claude Code in the same terminal |

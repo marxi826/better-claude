@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 'use strict';
 // Claude Code status line for Better Claude sessions.
-// Shows model, effort, how full the context window is, the folder, git branch and cost.
+// Shows model, effort, how full the context window is, the time left, the folder, git branch and cost.
 // Claude Code pipes a JSON description of the session to stdin on every update.
 const fs = require('fs');
 const path = require('path');
+const { msLeft } = require('./timeleft');
 
 const ESC = '\x1b[';
 const c = {
@@ -70,6 +71,12 @@ function render(d) {
       (ctx.used == null ? '' : c.gray + ' ' + fmtTokens(ctx.used) + (ctx.size ? '/' + fmtTokens(ctx.size) : '') + c.reset));
   } else {
     out.push(c.gray + 'context ' + bar(0) + c.reset + c.gray + ' waiting for first reply' + c.reset);
+  }
+
+  const left = msLeft();
+  if (left !== null) {
+    const min = Math.ceil(left / 60000);
+    out.push(left <= 0 ? c.red + 'time is up' + c.reset : (min <= 5 ? c.yellow : c.gray) + (min >= 60 ? Math.floor(min / 60) + 'h ' : '') + (min % 60) + 'm left' + c.reset);
   }
 
   const dir = (d.workspace && (d.workspace.current_dir || d.workspace.project_dir)) || d.cwd || process.cwd();

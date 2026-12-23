@@ -15,6 +15,6 @@ function problem(env) {
 }
 
 // Opus at medium effort: enough for the job, and much cheaper than an xhigh default.
-const ARGS = ['--model', 'claude-opus-5-5', '--effort', 'medium', '--dangerously-skip-permissions', '/doctor prompt-audit'];
+const ARGS = ['--model', 'claude-opus-5-6', '--effort', 'medium', '--dangerously-skip-permissions', '/doctor prompt-audit'];
 
 module.exports = { MIN_VERSION, versionAtLeast, problem, ARGS };

@@ -36,7 +36,7 @@ const OWN = { model: 'opus', mode: 'autonomous', style: 'normal', overrides: {},
 
 test('own model: the assistant tunes mode, style and blocks, and cannot pick a model, effort or code mode', () => {
   const s = A.schemaFor(OWN);
-  assert.deepStrictEqual(s.required, ['questions', 'prompt', 'mode', 'style', 'blocks_on', 'blocks_off', 'sources', 'reason']);
+  assert.deepStrictEqual(s.required, ['questions', 'prompt', 'done', 'review', 'minutes', 'mode', 'style', 'blocks_on', 'blocks_off', 'sources', 'reason']);
   assert.deepStrictEqual(Object.keys(s.properties).sort(), [...s.required].sort());
   const p = A.readPlan(raw({ model: 'sonnet', style: 'exact', mode: 'interactive', blocks_on: ['general-evidence'], blocks_off: ['opus-frontend'], reason: 'Small fix.' }), 'x', OWN);
   assert.deepStrictEqual([p.model, p.style, p.mode, p.overrides, p.reason], ['opus', 'exact', 'interactive', { 'general-evidence': true, 'opus-frontend': false }, 'Small fix.']);
@@ -90,9 +90,9 @@ test('own model: the assistant sees the setup it starts from', () => {
   assert.ok(!A.buildInput({ facts: 'f', request: 'r' }).includes('<own>'));
 });
 
-test('readQuestions: at most three, at most four answers, no empty ones', () => {
-  const q = A.readQuestions({ questions: [{ question: ' A? ', options: ['1', '2', '3', '4', '5', ''] }, { question: '' }, null, { question: 'B?' }, { question: 'C?', options: [] }, { question: 'D?', options: [] }] });
-  assert.deepStrictEqual(q.map((x) => x.question), ['A?', 'B?', 'C?']);
+test('readQuestions: at most four, at most four answers each, no empty ones', () => {
+  const q = A.readQuestions({ questions: [{ question: ' A? ', options: ['1', '2', '3', '4', '5', ''] }, { question: '' }, null, { question: 'B?' }, { question: 'C?', options: [] }, { question: 'D?', options: [] }, { question: 'E?', options: [] }] });
+  assert.deepStrictEqual(q.map((x) => x.question), ['A?', 'B?', 'C?', 'D?']);
   assert.deepStrictEqual(q[0].options, ['1', '2', '3', '4']);
 });
 
@@ -116,7 +116,7 @@ test('the instructions name every model, effort, mode, style and block', () => {
 });
 
 test('ask: sends the request on stdin, without tools or saved sessions, and reads the answer', async () => {
-  const claude = fakeClaude('good tool', "const s=JSON.parse(args[args.indexOf('--json-schema')+1]);const ok=args.includes('--safe-mode')&&args.includes('--no-session-persistence')&&args[args.indexOf('--tools')+1]===''&&s.required.length===11&&/<request>\\nsay \"hi\" & 100%\\n<.request>/.test(i);console.log('noise');console.log(JSON.stringify({structured_output:" + JSON.stringify(raw({ questions: [{ question: 'Q?', options: ['a'] }] })).replace(/"Fix it\."/, "ok?'checked':'BAD '+args.join('|')+i") + '}));');
+  const claude = fakeClaude('good tool', "const s=JSON.parse(args[args.indexOf('--json-schema')+1]);const ok=args.includes('--safe-mode')&&args.includes('--no-session-persistence')&&args[args.indexOf('--tools')+1]===''&&s.required.length===14&&/<request>\\nsay \"hi\" & 100%\\n<.request>/.test(i);console.log('noise');console.log(JSON.stringify({structured_output:" + JSON.stringify(raw({ questions: [{ question: 'Q?', options: ['a'] }] })).replace(/"Fix it\."/, "ok?'checked':'BAD '+args.join('|')+i") + '}));');
   const r = await A.ask({ claude, workDir: dir, facts: 'Folder: x', request: 'say "hi" & 100%' }).done;
   assert.strictEqual(r.plan.prompt, 'checked');
   assert.strictEqual(r.questions.length, 1);
@@ -132,17 +132,17 @@ test('ask: with the user\'s own model, the answer format and the plan follow it'
 
 test('ask: a refusal, an error and a cancel are reported in plain words', async () => {
   const claude = fakeClaude('bad', "console.log(JSON.stringify({is_error:true,result:'Please run /login'}));process.exitCode=1;");
-  await assert.rejects(A.ask({ claude, workDir: dir, facts: '', request: 'x' }).done, /Sonnet did not answer: Please run \/login/);
+  await assert.rejects(A.ask({ claude, workDir: dir, facts: '', request: 'x' }).done, /Opus did not answer: Please run \/login/);
   const slow = A.ask({ claude: fakeClaude('slow', 'setTimeout(()=>{},3000);'), workDir: dir, facts: '', request: 'x' });
   slow.cancel();
   await assert.rejects(slow.done, /cancelled/);
 });
 
-test('readReply: an error reply is not a plan, and a missing plan says what Sonnet said', () => {
+test('readReply: an error reply is not a plan, and a missing plan says what Opus said', () => {
   assert.strictEqual(A.readReply(JSON.stringify({ type: 'result', is_error: false, structured_output: raw() }), '', 0).prompt, 'Fix it.');
-  assert.throws(() => A.readReply(JSON.stringify({ type: 'result', is_error: true, result: 'API Error: overloaded', structured_output: raw() }), '', 1), /Sonnet did not answer: API Error: overloaded/);
-  assert.throws(() => A.readReply(JSON.stringify({ type: 'result', is_error: false, result: "I can't help with that." }), '', 0), /Sonnet made no plan\. It said: I can't help with that\./);
-  assert.throws(() => A.readReply('', 'boom', null), /Sonnet did not answer: boom/);
+  assert.throws(() => A.readReply(JSON.stringify({ type: 'result', is_error: true, result: 'API Error: overloaded', structured_output: raw() }), '', 1), /Opus did not answer: API Error: overloaded/);
+  assert.throws(() => A.readReply(JSON.stringify({ type: 'result', is_error: false, result: "I can't help with that." }), '', 0), /Opus made no plan\. It said: I can't help with that\./);
+  assert.throws(() => A.readReply('', 'boom', null), /Opus did not answer: boom/);
 });
 
 test('readPlan: in Automatic, Fable falls back to medium effort when you watch and high when you leave', () => {
@@ -150,11 +150,11 @@ test('readPlan: in Automatic, Fable falls back to medium effort when you watch a
   assert.strictEqual(A.readPlan(raw({ model: 'fable', effort: 'none', mode: 'autonomous' }), 'x').effort, 'high');
 });
 
-test('the assistant is Sonnet 5.5 at high effort', async () => {
-  assert.deepStrictEqual([A.MODEL, A.EFFORT], ['claude-sonnet-5-5', 'high']);
+test('the assistant is Opus 5.6 at medium effort', async () => {
+  assert.deepStrictEqual([A.MODEL, A.EFFORT], ['claude-opus-5-6', 'medium']);
   const claude = fakeClaude('model', "console.log(JSON.stringify({structured_output:{questions:[],prompt:args[args.indexOf('--model')+1]+' '+args[args.indexOf('--effort')+1],mode:'interactive',style:'normal',blocks_on:[],blocks_off:[],sources:'',reason:'r'}}));");
   const { plan } = await A.ask({ claude, workDir: dir, facts: '', request: 'x', own: OWN }).done;
-  assert.strictEqual(plan.prompt, 'claude-sonnet-5-5 high');
+  assert.strictEqual(plan.prompt, 'claude-opus-5-6 medium');
 });
 
 test('research: the blocks that fit the task can be switched, the rest come with the style', () => {
@@ -185,4 +185,47 @@ test('projectFacts: folders one level down, git and file types, still names only
   assert.match(f, /File types: 4 \.md, 2 \.pdf/);
   assert.ok(!/node_modules\/:|secret|SECRET|\.env/.test(f));
   assert.match(A.projectFacts(path.join(dir, 'new')), /Git repository: no/);
+});
+
+test('readPlan: the brief has safe values when the answer does not', () => {
+  const brief = (over) => { const { done, review, minutes } = A.readPlan(raw(over), 'x'); return [done, review, minutes]; };
+  assert.deepStrictEqual(brief({}), ['', 'none', 0]);
+  assert.deepStrictEqual(brief({ done: 'Done means: all tests pass.', review: 'critic', minutes: 90 }), ['all tests pass.', 'critic', 90]);
+  assert.deepStrictEqual(brief({ done: 5, review: 'toString', minutes: -3 }), ['', 'none', 0]);
+  assert.deepStrictEqual(brief({ minutes: 99999 })[2], 1440);
+});
+
+test('questions: a second round is possible after the first answers, never a third or after a change', async () => {
+  const claude = fakeClaude('rounds', 'console.log(JSON.stringify({structured_output:' + JSON.stringify(raw({ questions: [{ question: 'More?', options: ['a'] }] })) + '}));');
+  const asked = async (input) => (await A.ask({ claude, workDir: dir, facts: '', request: 'x', ...input }).done).questions.length;
+  const answers = [{ question: 'Q?', answer: 'a' }];
+  assert.deepStrictEqual([await asked({}), await asked({ answers, round: 1 }), await asked({ answers, round: 2 }), await asked({ change: 'shorter' })], [1, 1, 0, 0]);
+  assert.match(A.buildInput({ facts: '', request: 'x', answers, round: 1 }), /Ask again only when an answer opened something new/);
+  assert.match(A.buildInput({ facts: '', request: 'x', answers, round: 2 }), /Do not ask again/);
+});
+
+test('follow-up: only the next message is written, the setup of the conversation stays', () => {
+  assert.deepStrictEqual(A.schemaFor(OWN, '', true).required, ['questions', 'prompt', 'done', 'review', 'minutes', 'reason']);
+  const text = A.buildInput({ facts: 'f', request: 'nicer', own: OWN, followup: { previous: 'Build a page.' } });
+  assert.match(text, /<followup>\n<previous>\nBuild a page\.\n<\/previous>/);
+  assert.ok(!text.includes('<own>'));
+  assert.ok(!A.buildInput({ facts: 'f', request: 'nicer', own: OWN, followup: { previous: '' } }).includes('<previous>'));
+  const p = A.readPlan(raw({ mode: 'interactive', style: 'exact', review: 'critic', blocks_on: ['general-evidence'] }), 'x', { ...OWN, overrides: { 'opus-frontend': false } }, '', true);
+  assert.deepStrictEqual([p.model, p.mode, p.style, p.review, p.overrides], ['opus', 'autonomous', 'normal', 'critic', { 'opus-frontend': false }]);
+});
+
+test('buildInput: a deadline that is already set is not asked about', () => {
+  assert.match(A.buildInput({ facts: '', request: 'x', minutes: 120 }), /already set the deadline: 120 minutes\. Do not ask about time/);
+  assert.match(A.buildInput({ facts: '', request: 'x', minutes: 0 }), /no deadline/);
+  assert.doesNotMatch(A.buildInput({ facts: '', request: 'x' }), /already set/);
+});
+
+test('own model: the effort is the assistant\'s only when it is on auto', () => {
+  const auto = { ...OWN, effort: 'auto', effortNow: 'high' }, picked = { ...OWN, effort: 'low', effortNow: 'high' };
+  assert.ok('effort' in A.schemaFor(auto).properties && !('effort' in A.schemaFor(picked).properties));
+  assert.ok('effort' in A.schemaFor(picked, 'use xhigh').properties);
+  assert.strictEqual(A.readPlan(raw({ effort: 'high' }), 'x', auto).effort, 'high');
+  assert.strictEqual(A.readPlan(raw({ effort: 'high' }), 'x', picked).effort, null);
+  assert.match(A.buildInput({ facts: '', request: 'x', own: auto }), /"effort":"high"[\s\S]*choose the level this task needs/);
+  assert.match(A.buildInput({ facts: '', request: 'x', own: picked, change: '2 hours' }), /keep it, unless the <change> asks for another/);
 });

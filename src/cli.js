@@ -6,8 +6,9 @@
 //   bcc                     pick everything in the UI
 //   bcc .                   this folder, then pick the model
 //   bcc . -m fable -y       launch straight away
-//   bcc . -t "fix login"    Sonnet writes the prompt and tunes the profile; you approve it
-//   bcc . -a                automatic: say what you want, Sonnet picks the model too
+//   bcc . -t "fix login"    Opus asks what it needs, writes the prompt and tunes the profile; you approve it
+//   bcc . -a                automatic: say what you want, Opus picks the model too
+//   bcc . -c -t "..."       writes a follow-up for the last conversation
 //   bcc audit               Anthropic's prompt audit for this folder
 //   bcc --help              all options
 const fs = require('fs');
@@ -17,6 +18,8 @@ const readline = require('readline');
 const { spawn } = require('child_process');
 const P = require('./profiles');
 const audit = require('./audit');
+const B = require('./brief');
+const { kb } = require('./map');
 
 // ---------------------------------------------------------------- styling
 const E = '\x1b[';
@@ -70,6 +73,22 @@ function box(lines, width, color = C.border) {
   ];
 }
 
+// The selected row: a quiet background over the full width.
+const ROW_BG = E + '48;2;44;42;54m';
+const lit = (s, width) => ROW_BG + pad(s, width).split(E + '0m').join(E + '0m' + ROW_BG) + E + '49m';
+
+// Colors a text from Claude's orange to the violet of the selection.
+function gradient(s, from = [215, 119, 87], to = [177, 185, 249]) {
+  const chars = [...s];
+  return chars.map((ch, i) => (ch === ' ' ? ch : fg(...from.map((v, k) => Math.round(v + (to[k] - v) * (i / Math.max(1, chars.length - 1)))))(ch))).join('');
+}
+
+// Effort as a short line: how much of the scale is used.
+function meter(level, color) {
+  const n = P.EFFORTS.indexOf(level) + 1;
+  return color('\u2501'.repeat(n)) + fg(70, 70, 78)('\u2501'.repeat(P.EFFORTS.length - n));
+}
+
 function wrap(text, width) {
   const out = [];
   for (const para of String(text).split('\n')) {
@@ -115,14 +134,18 @@ const SESSION_VALUES = ['new', 'continue', 'resume'];
 const SESSION_LABEL = { new: 'new conversation', continue: 'continue last', resume: 'pick from list' };
 const STYLE_VALUES = Object.keys(P.STYLES);
 const CODE_VALUES = ['auto', 'on', 'off'];
-// "prompt": the first message, optional. "auto": let Sonnet pick everything instead.
-const LAUNCH_ROWS = ['project', 'model', 'effort', 'mode', 'style', 'codemode', 'session', 'profile', 'prompt', 'launch', 'auto'];
-const REVIEW_ROWS = ['start', 'adjust', 'words'];
+// "prompt": the first message, optional. "auto": let the assistant pick everything instead.
+const LAUNCH_ROWS = ['project', 'map', 'session', 'model', 'effort', 'mode', 'style', 'codemode', 'profile', 'prompt', 'launch', 'auto'];
+const GROUP_STARTS = new Set(['model', 'prompt']); // a blank line above, when there is room
+const REVIEW_ROWS = ['start', 'time', 'review', 'adjust', 'words'];
 const DECIDE = 'Decide for me';
 
 const COMMANDS = [
-  { name: 'auto', desc: 'Automatic: say what you want, Sonnet picks the model and setup' },
-  { name: 'prompt', desc: 'Sonnet writes the prompt and tunes the profile, your model stays' },
+  { name: 'auto', desc: 'Automatic: say what you want, Opus picks the model and setup' },
+  { name: 'prompt', desc: 'Opus asks, writes the prompt and tunes the profile, your model stays' },
+  { name: 'followup', desc: 'Opus writes the next message for the last conversation here' },
+  { name: 'time', args: 'none | 30m | 2h', desc: 'Set the deadline of the prepared prompt' },
+  { name: 'map', args: 'new | auto | off', desc: 'What is where in this project; every new session gets it' },
   { name: 'model', args: 'fable | opus | sonnet | haiku', desc: 'Choose the model' },
   { name: 'effort', args: 'auto | low | medium | high | xhigh | max', desc: 'Set the effort level' },
   { name: 'mode', args: 'interactive | autonomous', desc: 'Switch the prompt mode' },
@@ -134,7 +157,7 @@ const COMMANDS = [
   { name: 'new', args: 'name', desc: 'Create a new project' },
   { name: 'open', args: 'path', desc: 'Open a folder by path' },
   { name: 'statusline', desc: 'Turn the context status line on or off' },
-  { name: 'graph', desc: 'Map a large project for Claude (graphify, local)' },
+  { name: 'graph', desc: 'Code graph of a large project (graphify, local)' },
   { name: 'audit', desc: 'Run Anthropic\'s prompt audit on your instructions' },
   { name: 'launch', desc: 'Start Claude Code now' },
   { name: 'help', desc: 'Show keys and commands' },
@@ -154,6 +177,9 @@ function createState({ config, env = {}, userEffort = {}, projects = [], cwd = p
     back: [],
     input: '',
     sel: { project: 0, model: 0, launch: 0, profile: 0, quiz: 0, review: 0, slash: 0 },
+    mapJob: null, // Claude is reading the project: { dir, started, read, files, cancel }
+    waiting: false, // the session starts when the map is ready
+    skipMap: false, // the map failed: start without it
     task: null,  // text of a background job, shown above the input
     project: null,
     ctx: null,
@@ -163,10 +189,12 @@ function createState({ config, env = {}, userEffort = {}, projects = [], cwd = p
     codeMode: config.codeMode || 'auto',
     userCodeMode, // what Claude Code does when Better Claude says nothing: 'on' | 'off' | 'unset'
     request: '',  // what the user asked for, in their own words
-    job: null,    // running Sonnet call: { input, from, started, cancel }
-    quiz: null,   // { questions, answers, plan }
-    auto: false,  // Automatic was chosen: Sonnet also picks the model, effort and code mode
-    fixed: [],    // 'mode' and 'style' when given on the command line: Sonnet leaves them alone
+    job: null,    // running assistant call: { input, from, started, cancel }
+    quiz: null,   // { questions, answers, plan, round, earlier }
+    auto: false,  // Automatic was chosen: the assistant also picks the model, effort and code mode
+    fixed: [],    // 'mode' and 'style' when given on the command line: the assistant leaves them alone
+    minutes: null, // the deadline when given on the command line: it wins over the assistant's
+    scroll: 0,    // first shown line of the prompt on the review screen
     plan: null,   // what the assistant returned, for this session only; see applyPlan()
     pasting: false,
     session: 'new',
@@ -180,12 +208,17 @@ function createState({ config, env = {}, userEffort = {}, projects = [], cwd = p
 }
 
 const effortOf = (S) => S.effort[S.model] || 'auto';
+// The level the session really runs at: auto is what Claude Code itself is set to.
+const effortNow = (S) => (effortOf(S) === 'auto' ? S.userEffort[S.model] || 'medium' : effortOf(S));
+const effortText = (S) => (effortOf(S) === 'auto' ? 'auto (' + effortNow(S) + ')' : effortOf(S));
 const ownOverrides = (S, key = S.model) => (S.cfg.overrides || {})[key] || {};
 const overridesOf = (S) => (S.plan ? S.plan.overrides : ownOverrides(S));
 const styleOf = (S) => P.styleFor(S.model, S.style);
 const enabledBlocks = (S) => P.modulesFor(S.model).filter((x) => P.isEnabled(x, S.model, S.mode, overridesOf(S), styleOf(S)));
 const codeModeText = (S) => (S.codeMode === 'auto' ? 'auto (' + (S.userCodeMode === 'on' ? 'on' : 'off') + ')' : S.codeMode);
-const promptOf = (S) => (S.plan ? (S.plan.ownWords ? S.request : S.plan.prompt) : '');
+const ownPrompt = (S) => (S.plan.ownWords ? S.request : S.plan.prompt);
+// The whole first message: the prompt, what "done" means, the review and the deadline.
+const promptOf = (S) => (S.plan ? B.message({ ...S.plan, prompt: ownPrompt(S) }, { mode: S.mode, style: styleOf(S) }) : '');
 const launchRows = (S) => LAUNCH_ROWS.filter((r) => r !== 'auto' || !S.plan);
 const focusLaunch = (S, row = 'launch') => { S.sel.launch = launchRows(S).indexOf(row); };
 function composed(S) {
@@ -199,7 +232,7 @@ function save(S, patch) {
   Object.assign(S.cfg, patch);
   if (S.actions.save) S.actions.save(patch);
 }
-// Settings chosen by hand are remembered, except the ones Sonnet set for this session (plan.before).
+// Settings chosen by hand are remembered, except the ones the assistant set for this session (plan.before).
 function keep(S, patch) {
   const own = Object.entries(patch).filter(([k]) => !(S.plan && k in S.plan.before));
   if (own.length) save(S, Object.fromEntries(own));
@@ -212,9 +245,11 @@ function go(S, screen) {
   S.input = '';
   S.shortcuts = false;
 }
-function goBack(S) {
+function goBack(S, keepInput = false) {
   const prev = S.back.pop();
   if (!prev) return;
+  if (keepInput) { S.screen = prev; return; }
+  if (S.screen === 'ask') endFollowup(S);
   S.screen = prev;
   S.input = '';
   if (prev === 'ask' || prev === 'project' || prev === 'model') dropPlan(S);
@@ -223,7 +258,7 @@ function goBack(S) {
 }
 
 function setModel(S, key) {
-  if (S.plan && key !== S.model) S.plan.overrides = S.plan.auto ? {} : ownOverrides(S, key); // Sonnet's were for the other model
+  if (S.plan && key !== S.model) S.plan.overrides = S.plan.auto ? {} : ownOverrides(S, key); // the assistant's were for the other model
   S.model = key;
   S.sel.model = P.MODELS.findIndex((m) => m.key === key);
   if (S.style === 'team' && key !== 'fable') S.style = 'normal'; // only Fable leads a team
@@ -241,41 +276,72 @@ function setStyle(S, style) {
 function selectProject(S, p) {
   const ctx = S.actions.projectContext(p);
   if (!ctx || !ctx.exists) { say(S, 'Folder not found: ' + p, 'err'); return false; }
+  dropPlan(S); // a prepared prompt belongs to the project it was written for
+  S.quiz = null;
+  if (S.mapJob && S.mapJob.dir !== ctx.path) { S.mapJob.cancel(); S.mapJob = null; }
+  S.skipMap = false;
+  S.waiting = false;
   S.project = ctx.path;
   S.ctx = ctx;
   const known = S.projects.find((x) => norm(x.path) === norm(ctx.path));
   if (known && known.model) setModel(S, known.model);
   else S.sel.model = Math.max(0, P.MODELS.findIndex((m) => m.key === S.model));
   S.session = 'new';
+  S.beforeFollowup = null;
   S.request = '';
   // A project with a remembered model goes straight to the launch screen.
   go(S, known && known.model ? 'launch' : 'model');
   focusLaunch(S);
+  if (needsMap(S)) startMap(S); // a big project opened for the first time: Opus reads it while you choose
   return true;
 }
 
-// Opens the "what do you want" screen. Sonnet writes the prompt and tunes the profile (mode,
-// style, blocks). auto: it also picks the model, effort and code mode.
+// Opens the "what do you want" screen. The assistant writes the prompt and tunes the profile (mode,
+// style, blocks). auto: it also picks the model, effort and code mode. With "continue last" it
+// writes the next message of that conversation instead (see isFollowup).
 function openAsk(S, auto) {
   if (!S.project) return say(S, 'Choose a project first.', 'err');
   dropPlan(S);
-  S.back = S.back.filter((x) => x !== 'ask' && x !== 'review');
+  if (auto) S.session = 'new';
+  S.quiz = null; // its questions were about the old request
+  S.back = S.back.filter((x) => !TASK_SCREENS.has(x));
   S.auto = auto;
-  if (S.screen === 'ask' || S.screen === 'review') S.screen = 'ask'; else go(S, 'ask');
+  if (TASK_SCREENS.has(S.screen)) S.screen = 'ask'; else go(S, 'ask');
   S.input = S.request;
   return undefined;
 }
 
 // ---------------------------------------------------------------- assistant
-// The user's own setup, which Sonnet starts from when they chose the model.
-function ownSetup(S) {
-  const { mode, style } = S.plan ? S.plan.before : S;
-  return { model: S.model, mode, style: P.styleFor(S.model, style), overrides: ownOverrides(S), fixed: S.fixed };
+// A finished plan stays what it is, whatever the session is set to later. Automatic starts a new conversation.
+const isFollowup = (S) => (S.plan ? S.plan.followup : S.session === 'continue' && !S.auto);
+
+// Leaving /followup without a message puts the session back as it was.
+function endFollowup(S) {
+  if (S.beforeFollowup) S.session = S.beforeFollowup;
+  S.beforeFollowup = null;
 }
 
-// Sends the request to Sonnet. The answer is either questions or a finished setup.
+// Returns false, with the reason on screen, when the prepared message does not go with that session.
+function setSession(S, value) {
+  if (S.screen === 'quiz') { say(S, 'Answer the questions first, or press esc.', 'err'); return false; }
+  if (S.plan && S.plan.followup && value !== 'continue') { say(S, 'This message is a follow-up for the last conversation. Go back with esc to write another one.', 'err'); return false; }
+  if (value === 'continue' && !S.plan) S.auto = false; // the request becomes a follow-up
+  S.session = value;
+  S.beforeFollowup = null;
+  return true;
+}
+
+// The user's own setup, which the assistant starts from when they chose the model.
+function ownSetup(S) {
+  const { mode, style } = S.plan ? S.plan.before : S;
+  const effort = (S.plan && S.plan.before.effort ? S.plan.before.effort[S.model] : S.effort[S.model]) || 'auto';
+  return { model: S.model, mode, style: P.styleFor(S.model, style), overrides: ownOverrides(S), fixed: S.fixed, effort, effortNow: S.userEffort[S.model] || 'medium' };
+}
+
+// Sends the request to the assistant. The answer is either questions or a finished setup.
 function startAssist(S, input) {
   if (!S.env.claude) return say(S, 'Claude Code was not found on PATH.', 'err');
+  if (needsMap(S)) startMap(S); // it reads while you answer
   const job = { input, from: S.screen, started: Date.now(), cancel: () => {} };
   S.job = job;
   S.screen = 'busy';
@@ -283,33 +349,37 @@ function startAssist(S, input) {
   const failed = (e) => {
     if (S.job !== job) return;
     S.job = null;
-    S.screen = job.from === 'quiz' ? 'ask' : job.from;
-    S.input = input.change || S.request;
+    returnFrom(S, job);
     say(S, e.message + '. Press enter to try again.', 'err');
     redraw(S);
   };
   try {
-    const call = S.actions.assist({ project: S.project, request: S.request, ...(S.auto ? {} : { own: ownSetup(S) }), ...input });
+    const call = S.actions.assist({ project: S.project, request: S.request, ...(S.auto ? {} : { own: ownSetup(S) }), ...(isFollowup(S) ? { followup: true } : {}), ...(S.minutes !== null && !input.change ? { minutes: S.minutes } : {}), ...input });
     job.cancel = call.cancel;
     return call.done.then(({ questions, plan }) => {
       if (S.job !== job) return; // cancelled
       S.job = null;
       if (questions.length) {
-        S.quiz = { questions, answers: [], plan };
+        S.quiz = { questions, answers: [], plan, round: (input.round || 0) + 1, earlier: input.answers || [] };
         S.sel.quiz = 0;
         S.screen = 'quiz';
-      } else applyPlan(S, plan);
+      } else applyPlan(S, plan, !!input.change);
       redraw(S);
     }).catch(failed);
   } catch (e) { return failed(e); }
 }
 
 function cancelJob(S) {
-  const { from, input, cancel } = S.job;
+  const job = S.job;
   S.job = null;
-  cancel();
-  S.screen = from === 'quiz' ? 'ask' : from;
-  S.input = input.change || S.request;
+  job.cancel();
+  returnFrom(S, job);
+}
+
+// Back to where the call started, with the text still there. After questions that is the last one, so no answer is lost.
+function returnFrom(S, { from, input }) {
+  S.screen = from;
+  S.input = from === 'quiz' ? S.quiz.answers.pop().answer : input.change || S.request;
 }
 
 function answer(S, text) {
@@ -318,26 +388,33 @@ function answer(S, text) {
   S.sel.quiz = 0;
   S.input = '';
   if (q.answers.length < q.questions.length) return;
-  // Nothing new to tell Sonnet: its best guess is already there.
+  // Nothing new to tell the assistant: its best guess is already there.
   if (q.answers.every((a) => a.answer === DECIDE)) applyPlan(S, q.plan);
-  else startAssist(S, { answers: q.answers });
+  else startAssist(S, { answers: [...(q.earlier || []), ...q.answers], round: q.round || 1 });
 }
 
-// Shows the result for review. What Sonnet set replaces the user's own settings until the plan
+// Shows the result for review. What the assistant set replaces the user's own settings until the plan
 // is dropped; "before" holds those settings.
-function applyPlan(S, plan) {
+function applyPlan(S, plan, changed = false) {
+  const followup = isFollowup(S);
   const before = S.plan ? S.plan.before
     : { mode: S.mode, style: S.style, ...(S.auto ? { model: S.model, effort: S.effort, codeMode: S.codeMode } : {}) };
-  S.plan = { auto: S.auto, prompt: plan.prompt, reason: plan.reason, overrides: plan.overrides, sources: plan.sources, ownWords: false, before };
-  S.mode = plan.mode;
-  S.style = plan.style;
+  // An effort the user picked stays, unless they asked for a change.
+  const own = (before.effort || S.effort)[S.model] || 'auto';
+  const effort = !S.auto && !followup && plan.effort && (changed || own === 'auto') && plan.effort !== effortNow(S) ? plan.effort : null;
+  if (effort && !before.effort) before.effort = S.effort;
+  S.plan = { auto: S.auto, followup, prompt: plan.prompt, done: plan.done || '', review: plan.review || 'none',
+    minutes: S.minutes !== null && !changed ? S.minutes : plan.minutes || 0, reason: plan.reason, overrides: followup && S.plan ? S.plan.overrides : plan.overrides, sources: plan.sources, ownWords: false, before };
+  if (!followup) { S.mode = plan.mode; S.style = plan.style; } // a follow-up has no setup of its own
+  if (effort) S.effort = { ...S.effort, [S.model]: effort };
   if (S.auto) {
     S.model = plan.model;
     S.sel.model = P.MODELS.findIndex((m) => m.key === plan.model);
     S.effort = { ...before.effort, [plan.model]: plan.effort };
     S.codeMode = plan.codeMode;
   }
-  S.session = 'new';
+  if (!changed) S.session = followup ? 'continue' : 'new';
+  S.scroll = 0;
   S.quiz = null;
   if (S.back[S.back.length - 1] !== 'ask') S.back.push('ask');
   S.screen = 'review';
@@ -358,7 +435,9 @@ function dropPlan(S) {
 function currentPlan(S) {
   const on = [], off = [];
   for (const [id, v] of Object.entries(S.plan.overrides)) (v ? on : off).push(id);
-  return { prompt: promptOf(S), model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), code_mode: S.codeMode, blocks_on: on, blocks_off: off, ...(typeof S.plan.sources === 'string' ? { sources: S.plan.sources } : {}) };
+  const brief = { prompt: ownPrompt(S), done: S.plan.done, review: S.plan.review, minutes: S.plan.minutes };
+  if (S.plan.followup) return brief;
+  return { ...brief, model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), code_mode: S.codeMode, blocks_on: on, blocks_off: off, ...(typeof S.plan.sources === 'string' ? { sources: S.plan.sources } : {}) };
 }
 
 // ---------------------------------------------------------------- lists
@@ -412,11 +491,19 @@ function changeValue(S, row, dir) {
   } else if (row === 'codemode') {
     S.codeMode = cycle(CODE_VALUES, S.codeMode, dir);
     keep(S, { codeMode: S.codeMode });
+  } else if (row === 'map') {
+    save(S, { map: S.cfg.map === 'off' ? 'auto' : 'off' });
   } else if (row === 'session') {
     const allowed = S.ctx && S.ctx.sessions ? SESSION_VALUES : ['new'];
-    S.session = cycle(allowed, S.session, dir);
+    if (!setSession(S, cycle(allowed, S.session, dir))) return;
     if (allowed.length === 1) say(S, 'This folder has no Claude Code conversations to resume yet.');
   }
+}
+
+// Deadline and review belong to the prepared prompt.
+function changeBrief(S, row, dir) {
+  if (row === 'time') S.plan.minutes = B.stepDeadline(S.plan.minutes, dir);
+  else if (row === 'review') S.plan.review = cycle(Object.keys(B.REVIEWS), S.plan.review, dir);
 }
 
 function toggleModule(S, mod) {
@@ -431,12 +518,55 @@ function toggleModule(S, mod) {
 function launch(S) {
   if (!S.project) { say(S, 'Choose a project first.', 'err'); go(S, 'project'); return; }
   if (!S.env.claude) { say(S, 'Claude Code was not found on PATH.', 'err'); return; }
+  if (needsMap(S)) { // first the map, then the session
+    const err = startMap(S);
+    if (!err) { S.waiting = true; go(S, 'mapping'); return; }
+  }
+  launchNow(S);
+}
+
+function launchNow(S) {
+  S.waiting = false;
   S.actions.launch({
     project: S.project, model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), codeMode: S.codeMode, session: S.session,
-    ...(S.plan ? { prompt: promptOf(S), overrides: S.plan.overrides } : {}),
+    ...(S.plan ? { prompt: promptOf(S), overrides: S.plan.overrides, ...(S.plan.minutes ? { minutes: S.plan.minutes } : {}) } : {}),
     ...(S.plan && typeof S.plan.sources === 'string' ? { sources: S.plan.sources } : {}),
     ...(S.plan && S.plan.auto ? { auto: true } : {}),
   });
+}
+
+// ---------------------------------------------------------------- project map
+const mapOf = (S) => (S.ctx && S.ctx.map) || { status: 'small', files: 0 };
+const needsMap = (S) => S.session === 'new' && S.cfg.map !== 'off' && !S.skipMap && !mapOf(S).updating && ['none', 'old'].includes(mapOf(S).status);
+
+// Claude reads the project in the background. Returns the reason when it cannot start.
+function startMap(S, fresh = false) {
+  if (S.mapJob) return null;
+  const job = { dir: S.project, started: Date.now(), read: 0, files: [], cancel: () => {} };
+  const failed = (e) => {
+    if (S.mapJob !== job) return;
+    S.mapJob = null;
+    S.skipMap = true;
+    if (S.waiting) goBack(S);
+    say(S, e.message + (S.waiting ? '. Press enter to start without it.' : ''), 'err');
+    S.waiting = false;
+    redraw(S);
+  };
+  S.mapJob = job;
+  try {
+    const call = S.actions.buildMap(S.project, ({ read, file }) => { job.read = read; job.files = [...job.files.slice(-4), file]; redraw(S); }, fresh);
+    job.cancel = call.cancel;
+    call.done.then((state) => {
+      if (S.mapJob !== job) return;
+      S.mapJob = null;
+      S.skipMap = false;
+      if (S.ctx) S.ctx.map = state;
+      if (S.waiting) launchNow(S);
+      else say(S, 'The map is ready. /map shows it.', 'ok');
+      redraw(S);
+    }).catch(failed);
+  } catch (e) { failed(e); return e.message; }
+  return null;
 }
 
 const redraw = (S) => { if (S.actions.redraw) S.actions.redraw(); };
@@ -497,6 +627,7 @@ function createFromInput(S) {
 }
 
 function runSlash(S, picked) {
+  if (S.screen === 'mapping') { S.waiting = false; goBack(S, true); } // the user has something else in mind than starting
   const body = S.input.slice(1).trim();
   const [rawName, ...restParts] = body.split(/\s+/);
   const rest = restParts.join(' ').trim();
@@ -505,6 +636,14 @@ function runSlash(S, picked) {
   S.sel.slash = 0;
   if (!cmd) { say(S, 'Unknown command: /' + rawName, 'err'); return; }
   switch (cmd.name) {
+    case 'map': {
+      if (rest === 'auto' || rest === 'off') { if (rest === 'off' && S.mapJob) { S.mapJob.cancel(); S.mapJob = null; } save(S, { map: rest }); return say(S, rest === 'off' ? 'Project map off: no session gets one.' : 'Project map on: a new session gets it, and it is made when there is none.', 'ok'); }
+      if (rest && rest !== 'new') return say(S, 'Write /map, /map new, /map auto or /map off.', 'err');
+      if (!S.project) return say(S, 'Choose a project first.', 'err');
+      S.mapScroll = 0;
+      if (rest === 'new') { const err = startMap(S, true); if (err) return undefined; }
+      return S.screen === 'map' ? undefined : go(S, 'map');
+    }
     case 'model': {
       if (rest) { const k = resolveModel(rest); if (!k) return say(S, 'Unknown model: ' + rest, 'err'); setModel(S, k); return say(S, 'Model: ' + model(k).name, 'ok'); }
       if (!S.project) return say(S, 'Choose a project first.', 'err');
@@ -533,11 +672,25 @@ function runSlash(S, picked) {
       keep(S, { codeMode: S.codeMode });
       return say(S, 'Code mode: ' + codeModeText(S), 'ok');
     }
-    case 'auto': return openAsk(S, true);
-    case 'prompt': return openAsk(S, false);
+    case 'auto': endFollowup(S); return openAsk(S, true);
+    case 'prompt': endFollowup(S); return openAsk(S, false);
+    case 'followup': {
+      if (!S.project) return say(S, 'Choose a project first.', 'err');
+      if (!S.ctx || !S.ctx.sessions) return say(S, 'This folder has no Claude Code conversation to continue yet.', 'err');
+      if (S.session !== 'continue') S.beforeFollowup = S.session;
+      S.session = 'continue';
+      return openAsk(S, false);
+    }
+    case 'time': {
+      if (!S.plan) return say(S, 'A deadline goes with a prepared prompt. Write one first with /prompt.', 'err');
+      const minutes = rest ? B.parseMinutes(rest) : B.stepDeadline(S.plan.minutes, 1);
+      if (minutes === null) return say(S, 'Write a time such as 45m, 2h or none (at most 24h).', 'err');
+      S.plan.minutes = minutes;
+      return say(S, 'Deadline: ' + (minutes ? B.formatMinutes(minutes) : 'none'), 'ok');
+    }
     case 'session': {
       if (rest && !SESSION_VALUES.includes(rest)) return say(S, 'Session must be new, continue or resume.', 'err');
-      if (rest) S.session = rest; else changeValue(S, 'session', 1);
+      if (rest) { if (!setSession(S, rest)) return undefined; } else { const was = S.session; changeValue(S, 'session', 1); if (S.session === was) return undefined; }
       return say(S, 'Conversation: ' + SESSION_LABEL[S.session], 'ok');
     }
     case 'profile': return go(S, 'profile');
@@ -580,7 +733,7 @@ function handleKey(S, str, key = {}) {
   const name = key.name;
   if (name === 'paste-start' || name === 'paste-end') { S.pasting = name === 'paste-start'; return; }
   if (S.pasting) { pasteKey(S, str, key); return; }
-  if (S.screen === 'busy') { // Sonnet is working
+  if (S.screen === 'busy') { // the assistant is working
     if (key.ctrl && (name === 'c' || name === 'd')) { S.job.cancel(); S.actions.exit(0); } else if (name === 'escape') cancelJob(S);
     return;
   }
@@ -588,6 +741,7 @@ function handleKey(S, str, key = {}) {
   if (key.ctrl && name === 'c') { if (S.input) { S.input = ''; return; } S.actions.exit(0); return; }
   if (key.ctrl && name === 'd') { S.actions.exit(0); return; }
   if (name === 'escape') {
+    if (S.screen === 'mapping') { S.waiting = false; goBack(S); return; }
     if (S.screen === 'quiz') { S.quiz = null; S.screen = 'ask'; S.input = S.request; } else if (S.input && S.screen !== 'ask') S.input = '';
     else if (S.shortcuts) S.shortcuts = false;
     else goBack(S);
@@ -643,6 +797,16 @@ function activateProjectItem(S, item) {
 }
 
 const KEYS = {
+  map(S, str, key) {
+    const step = { up: -1, down: 1, pageup: -(S.page || 10), pagedown: S.page || 10, home: -1e6, end: 1e6 }[key.name];
+    if (step) { S.mapScroll = Math.max(0, (S.mapScroll || 0) + step); return; }
+    if (key.name !== 'return' || S.mapJob) return;
+    if (mapOf(S).status === 'fresh') say(S, 'No file has changed since this map was made. /map new makes a new one.');
+    else startMap(S);
+  },
+  mapping(S, str, key) {
+    if (key.name === 'return') launchNow(S);
+  },
   project(S, str, key) {
     const items = projectItems(S);
     if (moveSel(S, items, key.name)) return;
@@ -673,6 +837,7 @@ const KEYS = {
         return;
       }
       if (row === 'auto') return openAsk(S, true);
+      if (row === 'map') { S.mapScroll = 0; return go(S, 'map'); }
       if (row === 'model') return go(S, 'model');
       if (row === 'profile') return go(S, 'profile');
       if (row === 'launch') return launch(S);
@@ -697,13 +862,16 @@ const KEYS = {
     if (printable(str, key)) S.input += str;
   },
   review(S, str, key) {
+    if (key.name === 'pageup' || key.name === 'pagedown') { S.scroll = Math.max(0, S.scroll + (key.name === 'pageup' ? -1 : 1) * Math.max(1, S.page > 4 ? S.page - 1 : S.page)); return; }
     if (!S.input && moveSel(S, REVIEW_ROWS, key.name)) return;
+    if (!S.input && (key.name === 'left' || key.name === 'right')) return changeBrief(S, REVIEW_ROWS[S.sel.review], key.name === 'left' ? -1 : 1);
     if (key.name === 'enter') { S.input += '\n'; return; }
     if (key.name === 'return') {
       if (S.input.trim()) return startAssist(S, { current: currentPlan(S), change: S.input.trim() });
       const row = REVIEW_ROWS[S.sel.review];
       if (row === 'start') return launch(S);
-      if (row === 'words') { S.plan.ownWords = !S.plan.ownWords; return; }
+      if (row === 'words') { S.plan.ownWords = !S.plan.ownWords; S.scroll = 0; return; }
+      if (row === 'time' || row === 'review') return changeBrief(S, row, 1);
       go(S, 'launch');
       return focusLaunch(S);
     }
@@ -739,16 +907,18 @@ const KEYS = {
 };
 
 // ---------------------------------------------------------------- rendering
+// Part of every frame, so it stays on screen. A low window gets one line or none.
+const LOGO = ['\u2588\u2584\u2584 \u2588\u2580\u2580 \u2588\u2580\u2580', '\u2588\u2584\u2588 \u2588\u2584\u2584 \u2588\u2584\u2584'];
 function renderHeader(S) {
-  const lines = [
-    C.claude('✻') + ' ' + bold('Welcome to Better Claude') + '!' + (S.version ? C.gray('  v' + S.version) : ''),
+  const cc = (String(S.env.claudeVersion || '').match(/\d+\.\d+\.\d+/) || [])[0];
+  if (S.rows < 26) return [];
+  if (S.rows < 28) return [trunc(' ' + bold(gradient('Better Claude')) + (S.version ? C.gray(' ' + S.version) : '') + C.gray(' \u00b7 ' + shortPath(S.cwd)), S.width - 1)];
+  return [
     '',
-    C.gray(italic('  /help for help')),
+    ' ' + gradient(LOGO[0]) + '   ' + bold('Better Claude') + (S.version ? C.gray(' ' + S.version) : ''),
+    ' ' + gradient(LOGO[1]) + '   ' + C.gray((cc ? 'Claude Code ' + cc + ' \u00b7 ' : '') + shortPath(S.cwd)),
     '',
-    C.gray('  cwd: ' + S.cwd),
-  ];
-  const width = Math.min(S.width - 1, Math.max(48, ...lines.map((l) => vlen(l) + 4)));
-  return [...box(lines, width, C.claude), ''];
+  ].map((l) => trunc(l, S.width - 1));
 }
 
 function windowed(count, sel, height) {
@@ -785,7 +955,8 @@ function bodyProject(S, height) {
       meta = (m ? dot(m) + ' ' + C.gray(m.name) + (it.when ? C.gray(' · ') : '') : '') + C.gray(rel(it.when));
     }
     const nameS = on ? C.suggestion(strip(name)) : name;
-    out.push(pointer(on) + num + fit(nameS, nameW) + '  ' + fit(sub, pathW) + '  ' + meta);
+    const text = pointer(on) + num + fit(nameS, nameW) + '  ' + fit(sub, pathW) + '  ' + meta;
+    out.push(on ? lit(text, W) : text);
   }
   if (win.below) out.push(C.faint('    ↓ ' + win.below + ' more'));
   return out;
@@ -800,10 +971,11 @@ function bodyModel(S) {
     const on = i === S.sel.model;
     const cur = m.key === S.model ? C.ok(' ✓') : '  ';
     const name = on ? C.suggestion(m.name) : m.name;
-    out.push(pointer(on) + C.gray((i + 1) + '. ') + dot(m) + ' ' + fit(name + cur, 14) + '  ' + fit(C.gray(m.tagline), W - 26));
+    const text = pointer(on) + C.gray((i + 1) + '. ') + dot(m) + ' ' + fit(name + cur, 14) + '  ' + fit(C.gray(m.tagline), W - 26);
+    out.push(on ? lit(text, W) : text);
   });
   const onAuto = S.sel.model === P.MODELS.length;
-  out.push(pointer(onAuto) + C.gray((P.MODELS.length + 1) + '. ') + C.claude('\u25cb') + ' ' + fit(onAuto ? C.suggestion('Automatic') : 'Automatic', 14) + '  ' + fit(C.gray('Say what you want. Sonnet picks the model, effort and profile.'), W - 26));
+  out.push((onAuto ? (s) => lit(s, W) : (s) => s)(pointer(onAuto) + C.gray((P.MODELS.length + 1) + '. ') + C.claude('\u25cb') + ' ' + fit(onAuto ? C.suggestion('Automatic') : 'Automatic', 14) + '  ' + fit(C.gray('Say what you want. Opus picks the model, effort and profile.'), W - 26)));
   out.push('');
   if (onAuto) return [...out, C.gray('  \u23bf  You see everything it picked, and the prompt it wrote, before anything starts.')];
   const hl = P.MODELS[S.sel.model];
@@ -840,12 +1012,13 @@ function wrapText(text, width) {
 function bodyAsk(S) {
   const row = (key, text) => '  ' + pad(C.text(key), 22) + C.gray(text);
   return [
-    ' ' + bold('What do you want to do?') + C.gray('   in ' + (S.ctx ? S.ctx.name : '')),
+    ' ' + bold(isFollowup(S) ? 'What should change?' : 'What do you want to do?') + C.gray('   in ' + (S.ctx ? S.ctx.name : '')),
     ...(S.auto
-      ? [C.gray(' Automatic: write it in your own words. Sonnet 5.5 picks the model and'), C.gray(' setup, and writes the prompt. You see all of it before it starts.')]
-      : [C.gray(' Write it in your own words. Sonnet 5.5 writes the prompt and tunes the'), C.gray(' profile for it. Your model stays: ') + model(S.model).name + C.gray(' \u00b7 effort ' + effortOf(S) + '.')]),
+      ? [C.gray(' Automatic: write it in your own words. Opus 5.6 asks what it needs to know,'), C.gray(' picks the model and setup, and writes the prompt. You see it all first.')]
+      : isFollowup(S) ? [C.gray(' Follow-up for the last conversation here. What is not good enough yet, and'), C.gray(' what do you want to keep? Opus 5.6 makes it a clear, specific message.')]
+      : [C.gray(' Write it in your own words. Opus 5.6 asks what it needs to know, writes the'), C.gray(' prompt and tunes the profile. Your model stays: ') + model(S.model).name + C.gray(' \u00b7 effort ' + effortOf(S) + '.')]),
     '',
-    row('enter', 'send it to Sonnet'),
+    row('enter', 'send it to Opus'),
     row('enter, nothing typed', 'back to your own setup'),
     row('ctrl+j', 'new line'),
   ];
@@ -856,7 +1029,7 @@ function bodyBusy(S, height) {
   const secs = Math.floor((Date.now() - S.job.started) / 1000);
   const spin = SPIN[Math.floor((Date.now() - S.job.started) / 250) % SPIN.length];
   const text = S.job.input.change || S.request;
-  const out = [' ' + C.claude(spin) + ' ' + bold(S.job.input.change ? 'Sonnet is changing the setup' : S.auto ? 'Sonnet is choosing the setup' : 'Sonnet is tuning the prompt and profile') + C.gray('   ' + secs + ' s \u00b7 usually 10 to 20 \u00b7 esc cancels'), ''];
+  const out = [' ' + C.claude(spin) + ' ' + bold(S.job.input.change ? 'Opus is changing the prompt and setup' : isFollowup(S) ? 'Opus is writing the follow-up' : 'Opus is preparing the prompt and setup') + C.gray('   ' + secs + ' s \u00b7 usually 5 to 15 \u00b7 esc cancels'), ''];
   for (const l of wrapText(text, S.width - 7).slice(0, Math.max(1, height - 3))) out.push(C.faint('  \u2502 ') + C.gray(l));
   return out;
 }
@@ -866,7 +1039,7 @@ function bodyQuiz(S) {
   const q = questions[answers.length];
   const W = S.width - 1;
   const count = questions.length > 1 ? ' (' + (answers.length + 1) + ' of ' + questions.length + ')' : '';
-  const out = [' ' + bold('One thing to know first' + count) + C.gray('   enter or 1-' + (q.options.length + 1) + ' to choose \u00b7 or type your own answer'), ''];
+  const out = [' ' + bold((questions.length > 1 ? 'A few things to know first' : 'One thing to know first') + count) + C.gray('   enter or 1-' + (q.options.length + 1) + ' to choose \u00b7 or type your own answer'), ''];
   wrap(q.question, W - 4).forEach((l) => out.push('  ' + l));
   out.push('');
   [...q.options, DECIDE].forEach((o, i) => {
@@ -883,90 +1056,234 @@ function bodyReview(S, height) {
   const line = (label, text) => '  ' + C.gray(pad(label, 10)) + text;
   const under = (text) => wrap(text, W - 14).map((l) => ' '.repeat(12) + C.gray(l));
   const out = [' ' + bold('Ready to start') + C.gray('   enter start \u00b7 type what to change \u00b7 esc back'), ''];
-  // With your own model, a style or mode that Sonnet changed says what yours is.
+  // With your own model, a style or mode that the assistant changed says what yours is.
   const yours = (now, own) => (S.plan.auto || now === own ? '' : C.gray(' \u00b7 for this task, yours is ') + own);
   const label = (style) => P.STYLES[P.styleFor(S.model, style)].label;
-  out.push(line('Model', dot(m) + ' ' + m.name + C.gray(' \u00b7 effort ') + effortOf(S)));
-  out.push(line('Style', label(S.style) + (yours(label(S.style), label(S.plan.before.style)) || C.gray(' \u00b7 ' + P.STYLES[styleOf(S)].hint))));
-  out.push(line('Mode', S.mode + yours(S.mode, S.plan.before.mode) + C.gray(' \u00b7 code mode ') + codeModeText(S)));
+  out.push(line('Model', dot(m) + ' ' + m.name + C.gray(' \u00b7 effort ') + effortOf(S) + (S.plan.before.effort ? yours(effortOf(S), S.plan.before.effort[S.model] || 'auto') : '') + (S.session === 'new' && S.cfg.map !== 'off' && mapOf(S).map ? C.gray(' \u00b7 with the project map') : '')));
+  if (S.plan.followup) out.push(line('Session', 'continues the last conversation' + C.gray(' \u00b7 it keeps the profile it started with')));
+  else out.push(line('Style', label(S.style) + (yours(label(S.style), label(S.plan.before.style)) || C.gray(' \u00b7 ' + P.STYLES[styleOf(S)].hint))));
+  out.push(line('Mode', S.mode + yours(S.mode, S.plan.before.mode) + C.gray(' \u00b7 code mode ') + codeModeText(S)
+    + (promptOf(S).startsWith('/goal ') ? C.gray(' \u00b7 until done (/goal)') : '')));
   const standard = (b) => P.defaultOn(b, S.model, S.mode, styleOf(S));
   const off = P.modulesFor(S.model).filter((b) => standard(b) && !blocks.includes(b));
-  out.push(line('Profile', blocks.length + ' blocks' + C.gray(' \u00b7 ~' + tok(P.estimateTokens(composed(S))) + ' tokens')));
-  if (styleOf(S) === 'research') {
+  if (!S.plan.followup) out.push(line('Profile', blocks.length + ' blocks' + C.gray(' \u00b7 ~' + tok(P.estimateTokens(composed(S))) + ' tokens')));
+  if (styleOf(S) === 'research' && !S.plan.followup) {
     const src = typeof S.plan.sources === 'string' ? S.plan.sources : P.DEFAULT_SOURCES;
     const web = blocks.some((b) => /-search$/.test(b.id));
     const said = (src || 'nothing in the project') + (web ? ' \u00b7 and current sources on the web' : '');
     const lines = wrap(said, W - 14);
-    lines.slice(0, 2).forEach((l, i) => out.push(i ? ' '.repeat(12) + (i === 1 && lines.length > 2 ? l.slice(0, W - 16) + ' \u2026' : l) : line('Explores', l)));
+    const most = height < 22 ? 1 : 2;
+    lines.slice(0, most).forEach((l, i) => { const t = i === most - 1 && lines.length > most ? l.slice(0, W - 16) + ' \u2026' : l; out.push(i ? ' '.repeat(12) + t : line('Explores', t)); });
   }
   const tail = [''];
-  const labels = ['Start Claude Code', 'Change the setup yourself', S.plan.ownWords ? 'Use Sonnet\'s prompt' : 'Use my own words as the prompt'];
-  labels.forEach((l, i) => {
+  const value = (on, now, hint) => (on ? C.suggestion('\u2039 ' + now + ' \u203a') : now) + C.gray('  ' + hint);
+  const review = B.REVIEWS[S.plan.review];
+  const labels = {
+    start: 'Start Claude Code',
+    time: (on) => value(on, S.plan.minutes ? B.formatMinutes(S.plan.minutes) : 'none', S.plan.minutes ? 'Claude can check it with timeleft' : '\u2190\u2192 or /time 45m'),
+    review: (on) => value(on, review.label, review.hint),
+    adjust: 'Change the setup yourself',
+    words: S.plan.ownWords ? 'Use the prompt Opus wrote' : 'Use my own words as the prompt',
+  };
+  REVIEW_ROWS.forEach((row, i) => {
     const on = i === S.sel.review && !S.input;
-    tail.push(i === 0 ? (on ? C.claude('\u276f ') + bold(C.claude(l)) : '  ' + l) : pointer(on) + (on ? C.suggestion(l) : C.gray(l)));
+    const l = labels[row];
+    if (row === 'start') tail.push(on ? C.claude('\u276f ') + bold(C.claude(l)) : '  ' + l);
+    else if (typeof l === 'function') tail.push(pointer(on) + (on ? C.suggestion : C.gray)(pad(row === 'time' ? 'Deadline' : 'Review', 10)) + l(on));
+    else tail.push(pointer(on) + (on ? C.suggestion(l) : C.gray(l)));
   });
-  // Share what is left: the prompt matters most, then the block names, then the reason.
-  const names = under(blocks.map((b) => b.title + (standard(b) ? '' : ' (added)')).concat(off.map((b) => b.title + ' (off)')).join(' \u00b7 '));
+  // Share what is left: the prompt matters most, then the reason (it names the guesses), then the block names.
+  const names = S.plan.followup ? [] : under(blocks.map((b) => b.title + (standard(b) ? '' : ' (added)')).concat(off.map((b) => b.title + ' (off)')).join(' \u00b7 '));
   const why = S.plan.reason ? wrap(S.plan.reason, W - 14).map((l, i) => (i ? ' '.repeat(12) : '  ' + C.gray(pad('Why', 10))) + C.gray(l)) : [];
   const prompt = wrapText(promptOf(S), W - 6);
   let room = height - out.length - tail.length - 2; // 2: blank line and the "Prompt" label
-  const promptRoom = Math.min(prompt.length, Math.max(3, room - Math.min(names.length, 2) - Math.min(why.length, 1)));
+  const roomy = room > 12;
+  const whyRoom = Math.min(why.length, roomy ? 4 : 1);
+  const promptRoom = Math.min(prompt.length, Math.max(2, room - whyRoom - (roomy ? Math.min(names.length, 1) : 0)));
   room -= promptRoom;
-  const namesShown = names.slice(0, Math.max(0, Math.min(names.length, room - Math.min(why.length, 1))));
-  room -= namesShown.length;
-  out.push(...namesShown, ...why.slice(0, Math.max(0, room)));
+  const whyShown = why.slice(0, Math.max(0, Math.min(whyRoom, room)));
+  if (whyShown.length && whyShown.length < why.length) whyShown.push(trunc(whyShown.pop(), W - 4) + C.gray(' \u2026'));
+  out.push(...names.slice(0, Math.max(0, room - whyShown.length)), ...whyShown);
   out.push('', ' ' + bold(S.plan.ownWords ? 'Prompt, your own words' : 'Prompt'));
   const cutOff = prompt.length > promptRoom;
-  prompt.slice(0, cutOff ? promptRoom - 1 : promptRoom).forEach((l) => out.push(C.claude('  \u2502 ') + l));
-  if (cutOff) out.push(C.faint('  \u2502 \u2026 ' + (prompt.length - promptRoom + 1) + ' more lines'));
+  const shown = cutOff ? promptRoom - 1 : promptRoom;
+  S.page = shown; // for page up/down
+  S.scroll = Math.max(0, Math.min(S.scroll || 0, prompt.length - shown));
+  prompt.slice(S.scroll, S.scroll + shown).forEach((l) => out.push(C.claude('  \u2502 ') + l));
+  if (cutOff) out.push(C.faint('  \u2502 \u2026 lines ' + (S.scroll + 1) + '-' + (S.scroll + shown) + ' of ' + prompt.length + ' \u00b7 page up/down to read it all'));
   return [...out, ...tail];
 }
 
-function bodyLaunch(S) {
+function bodyLaunch(S, height = 30) {
   const W = S.width - 1;
   const m = model(S.model);
   const ctx = S.ctx || {};
   const eff = effortOf(S);
+  const accent = hexFg(m.accent);
   const prompt = composed(S);
   const blocks = enabledBlocks(S).length;
   const focus = launchRows(S)[S.sel.launch];
   const val = (row, text) => (focus === row ? C.suggestion('‹ ' + text + ' ›') : text);
-  const effLabel = eff === 'auto' ? 'auto (' + (S.userEffort[S.model] || 'medium') + ')' : eff;
+  const [mapNow, mapHint] = mapText(S);
   const rows = {
     prompt: S.plan ? [(focus === 'prompt' ? C.suggestion : (s) => s)(promptOf(S).replace(/\s+/g, ' ')), C.gray('enter to review')]
-      : [(focus === 'prompt' ? C.suggestion : C.gray)('none'), C.gray('optional \u00b7 enter to write it, Sonnet tunes the profile for it')],
+      : [(focus === 'prompt' ? C.suggestion : C.gray)('none'), C.gray(isFollowup(S) ? 'enter: Opus writes a specific follow-up' : 'optional \u00b7 enter: Opus asks, then writes it and tunes the profile')],
     project: [bold(ctx.name || ''), C.gray(shortPath(S.project) + (ctx.branch ? '  (' + ctx.branch + ')' : '') + (ctx.sessions ? '  · ' + ctx.sessions + ' conversation' + (ctx.sessions === 1 ? '' : 's') : ''))],
     model: [dot(m) + ' ' + (focus === 'model' ? C.suggestion(m.name) : m.name), C.gray(m.id + '  · 1-4 to switch')],
-    effort: [val('effort', effLabel), C.gray('guide suggests ' + P.suggestedEffort(S.model, S.mode, styleOf(S)) + (eff === 'auto' ? ' · auto keeps your Claude Code setting' : ''))],
+    map: [val('map', mapNow), C.gray(mapHint)],
+    effort: [pad(val('effort', effortText(S)), 17) + meter(effortNow(S), accent), C.gray(P.suggestedEffort(S.model, S.mode, styleOf(S)) + ' is suggested' + (eff === 'auto' ? ' \u00b7 auto keeps your Claude Code setting' : ''))],
     mode: [val('mode', S.mode), C.gray(P.MODES[S.mode].hint)],
     style: [val('style', P.STYLES[styleOf(S)].label), C.gray(P.STYLES[styleOf(S)].hint)],
     codemode: [val('codemode', codeModeText(S)), C.gray(codeModeHint(S))],
-    session: [val('session', SESSION_LABEL[S.session]), C.gray(S.session === 'new' ? 'starts with the profile below' : 'keeps the prompt it started with')],
+    session: [val('session', SESSION_LABEL[S.session]), C.gray(S.session === 'new' ? 'starts with ' + (S.cfg.map !== 'off' && ['none', 'fresh', 'changed', 'old'].includes(mapOf(S).status) ? 'the map and ' : '') + 'the profile below' : 'keeps the prompt it started with')],
     profile: [(focus === 'profile' ? C.suggestion : (s) => s)(blocks + ' blocks · ~' + tok(P.estimateTokens(prompt)) + ' tokens'), C.gray('enter to view and edit')],
   };
   const out = [' ' + bold('Ready to launch') + C.gray('   ↑↓ move · ←→ change · enter select'), ''];
-  for (const row of launchRows(S).filter((r) => r !== 'launch' && r !== 'auto')) {
+  const rowsShown = launchRows(S).filter((r) => r !== 'launch' && r !== 'auto');
+  const roomy = height >= rowsShown.length + 10;
+  for (const row of rowsShown) {
     const on = focus === row;
+    if (roomy && GROUP_STARTS.has(row)) out.push('');
     const label = row === 'codemode' ? 'Code mode' : row[0].toUpperCase() + row.slice(1);
-    out.push(pointer(on) + (on ? C.suggestion(pad(label, 10)) : C.gray(pad(label, 10))) + fit(rows[row][0], 28) + '  ' + trunc(rows[row][1], Math.max(10, W - 44)));
+    const text = pointer(on) + (on ? C.suggestion(pad(label, 10)) : C.gray(pad(label, 10))) + fit(rows[row][0], 28) + '  ' + trunc(rows[row][1], Math.max(10, W - 44));
+    out.push(on ? lit(text, W) : text);
   }
   const memTok = ctx.memoryTokens || 0;
   const files = (ctx.memory || []).length;
   out.push('  ' + C.gray(pad('Context', 10)) + C.gray((files ? files + ' CLAUDE.md file' + (files === 1 ? '' : 's') + ' ~' + tok(memTok) : 'no CLAUDE.md files') +
     ' · profile ~' + tok(P.estimateTokens(prompt)) + ' · status line ' + (S.cfg.statusLine ? 'on' : 'off')));
   const st = ctx.stats || { files: 0 };
-  if (ctx.graph || (st.large && S.env.graphify)) {
+  if (ctx.graph) {
     out.push('  ' + C.gray(pad('Codebase', 10)) + C.gray(st.files.toLocaleString('en-US') + (st.truncated ? '+' : '') + ' source files \u00b7 ') +
-      (ctx.graph ? C.gray('code graph from ' + rel(ctx.graph.builtAt) + (S.env.graphify ? ', /graph refreshes it' : ''))
-        : C.claude('/graph') + C.gray(' maps it so Claude searches less')));
+      C.gray('code graph from ' + rel(ctx.graph.builtAt) + (S.env.graphify ? ', /graph refreshes it' : '')));
   }
   const warns = P.compatWarnings({ claudeVersion: S.env.claudeVersion, modelKey: S.model, codeMode: S.codeMode === 'auto' ? (S.userCodeMode === 'on' ? 'on' : 'off') : S.codeMode });
   for (const w of warns) out.push('  ' + C.warn('! ' + w));
   out.push('');
   const on = focus === 'launch';
-  out.push(on ? C.claude('❯ ') + bold(C.claude('Launch Claude Code')) + C.gray('  enter') : '  ' + C.gray('Launch Claude Code'));
-  if (!S.plan) out.push(pointer(focus === 'auto') + (focus === 'auto' ? C.suggestion : C.gray)('Automatic') + C.faint('  say what you want, Sonnet picks the model and setup'));
+  out.push(on ? lit(C.claude('❯ ') + bold(C.claude('Launch Claude Code')) + C.gray('  enter'), W) : '  ' + C.gray('Launch Claude Code'));
+  if (!S.plan) out.push(pointer(focus === 'auto') + (focus === 'auto' ? C.suggestion : C.gray)('Automatic') + C.faint('  say what you want, Opus picks the model and setup'));
+  // A low window: the choices matter more than the facts and the air.
+  for (const extra of [(l) => strip(l).startsWith('  Context '), (l) => !l]) {
+    for (let i = out.findIndex(extra); out.length > height && i >= 0; i = out.findIndex(extra)) out.splice(i, 1);
+  }
   return out;
+}
+
+// The map row of the launch screen: what there is, and what happens with it.
+function mapText(S) {
+  const m = mapOf(S);
+  if (S.mapJob) return ['reading\u2026 ' + S.mapJob.read + ' files', 'Opus is making the map \u00b7 enter to look'];
+  if (S.cfg.map === 'off') return ['off', 'new sessions search for the files themselves'];
+  if (m.updating) return ['being updated', 'Opus does it in the background after your last session'];
+  const age = m.made ? 'made ' + rel(m.made) : '';
+  return {
+    none: ['none yet', 'Opus makes it before the session starts, 1 to 2 minutes'],
+    fresh: ['up to date', age + ' \u00b7 enter to see it'],
+    changed: [m.count + ' file' + (m.count === 1 ? '' : 's') + ' changed', age + ' \u00b7 updated by itself after the session'],
+    old: [m.count + ' files changed', age + ' \u00b7 updated before the session starts'],
+    small: ['not needed', 'a small project \u00b7 made by itself when it grows'],
+    big: ['not here', 'this is not one project \u00b7 choose one in the Project row'],
+  }[m.status];
+}
+
+// The places of the map as a tree. Folders without a text of their own join the next name.
+function mapTree(state, W) {
+  const root = { kids: new Map() };
+  for (const p of state.map.places) {
+    let node = root;
+    const parts = p.path.split('/');
+    parts.forEach((part, i) => {
+      if (!node.kids.has(part)) node.kids.set(part, { name: part, path: parts.slice(0, i + 1).join('/'), kids: new Map() });
+      node = node.kids.get(part);
+    });
+    node.what = p.what;
+  }
+  const sizes = state.sizes || {};
+  const dirs = {}; // folder -> size of everything in it
+  for (const [f, n] of Object.entries(sizes)) for (let d = path.posix.dirname(f); d !== '.'; d = path.posix.dirname(d)) dirs[d] = (dirs[d] || 0) + n;
+  const changed = new Set(state.changed ? [...state.changed.edited, ...state.changed.added] : []);
+  const rows = [];
+  const walk = (node, lead) => {
+    const kids = [...node.kids.values()];
+    kids.forEach((first, i) => {
+      let kid = first;
+      while (!kid.what && kid.kids.size === 1) { const next = [...kid.kids.values()][0]; kid = { ...next, name: kid.name + '/' + next.name }; }
+      const last = i === kids.length - 1;
+      const isFile = kid.path in sizes;
+      rows.push({ lead: lead + (last ? '\u2570\u2500 ' : '\u251c\u2500 '), below: lead + (last ? '   ' : '\u2502  ') + (kid.kids.size ? '\u2502  ' : '   '), name: kid.name + (isFile ? '' : '/'), isFile, size: isFile ? sizes[kid.path] : dirs[kid.path] || 0, what: kid.what || '', changed: changed.has(kid.path) });
+      walk(kid, lead + (last ? '   ' : '\u2502  '));
+    });
+  };
+  walk(root, ' ');
+  const nameW = Math.min(Math.floor(W * 0.4), Math.max(12, ...rows.map((r) => vlen(r.lead + r.name) + (r.changed ? 2 : 0))));
+  const biggest = Math.max(1, ...rows.filter((r) => r.isFile).map((r) => r.size));
+  const barW = W >= 90 ? 6 : 0;
+  const textW = Math.max(16, W - nameW - 2 - (barW ? barW + 1 : 0) - 8 - 2);
+  const out = [];
+  for (const r of rows) {
+    const name = r.isFile ? r.name : C.suggestion(r.name);
+    const bar = barW ? (r.isFile ? C.claude('\u2501'.repeat(Math.max(1, Math.round((r.size / biggest) * barW)))) : '') : '';
+    const text = wrap(r.what, textW);
+    out.push(fit(C.faint(r.lead) + name + (r.changed ? C.warn(' \u25cf') : ''), nameW) + '  ' + (barW ? pad(bar, barW) + ' ' : '') + C.faint(kb(r.size).padStart(6)) + '  ' + C.gray(text[0] || ''));
+    for (const l of text.slice(1)) out.push(fit(C.faint(r.below), nameW) + '  ' + ' '.repeat((barW ? barW + 1 : 0) + 8) + C.gray(l));
+  }
+  return out;
+}
+
+function mapLines(S, state, W) {
+  const m = state.map;
+  const head = (t) => ['', ' ' + bold(C.claude(t))];
+  const out = wrap(m.summary, W - 3).map((l) => ' ' + l);
+  out.push(...head('What is where'), ...mapTree(state, W));
+  if (m.flows.length) out.push(...head('How it works together'));
+  m.flows.forEach((f, k) => {
+    if (k) out.push('');
+    out.push('  ' + C.suggestion(f.name));
+    f.steps.forEach((s, i) => wrap(s, W - 9).forEach((l, j) => out.push('  ' + C.claude(j ? (i < f.steps.length - 1 ? '\u2502' : ' ') : i === f.steps.length - 1 ? '\u2570' : i ? '\u251c' : '\u256d') + (j ? '   ' : C.claude('\u2500 ')) + C.gray(l))));
+  });
+  const pairs = (list, a, b) => {
+    const w = Math.min(Math.floor(W * 0.5), Math.max(...list.map((x) => vlen(x[a]))));
+    for (const x of list) wrap(x[a], w).forEach((l, i) => out.push('  ' + pad(l, w) + (i ? '' : '  ' + C.suggestion(trunc(x[b], W - w - 5)))));
+  };
+  if (m.find.length) { out.push(...head('Where to start for')); pairs(m.find, 'want', 'path'); }
+  if (m.commands.length) { out.push(...head('Commands')); pairs(m.commands, 'what', 'run'); }
+  if (m.notes.length) out.push(...head('Good to know'));
+  for (const n of m.notes) wrap(n, W - 6).forEach((l, i) => out.push((i ? '    ' : C.claude('  \u00b7 ')) + C.gray(l)));
+  return out;
+}
+
+const reading = (S) => {
+  const j = S.mapJob, ms = Date.now() - j.started;
+  return C.claude(SPIN[Math.floor(ms / 250) % SPIN.length]) + ' ' + bold('Opus is reading the project') + C.gray('   ' + Math.floor(ms / 1000) + ' s \u00b7 ' + j.read + ' files read \u00b7 usually 1 to 2 minutes');
+};
+
+function bodyMap(S, height) {
+  const W = S.width - 1;
+  const m = mapOf(S);
+  const title = ' ' + bold('Project map') + C.gray('   ' + (S.ctx ? S.ctx.name : ''));
+  if (!m.map) {
+    const why = { small: 'This project is small, so Claude reads the files themselves faster. When it grows, Opus makes a map by itself.', big: 'This is a drive, a home folder or a very large folder. Open a project folder instead.' }[m.status]
+      || 'No map yet. Opus reads the project once and writes down what is where, how it works together and where to change things. Every new session in this folder then starts with it.';
+    return [title + C.gray(' \u00b7 esc back'), '', ...wrap(why, W - 3).map((l) => ' ' + C.gray(l)), '', S.mapJob ? ' ' + reading(S) : m.status === 'big' ? '' : ' ' + C.claude('enter') + C.gray('  make it now, 1 to 2 minutes')];
+  }
+  const lines = mapLines(S, m, W);
+  const out = [title + C.gray(' \u00b7 ') + (m.count ? C.warn(m.count + ' file' + (m.count === 1 ? '' : 's') + ' changed since') + C.gray(' \u00b7 ') : '') + C.gray('made ' + rel(m.made) + ' by ' + m.by),
+    S.mapJob ? ' ' + reading(S) : C.gray(' \u2191\u2193 scroll' + (m.count ? ' \u00b7 enter updates it' : '') + ' \u00b7 /map new starts over \u00b7 esc back'), ''];
+  const room = Math.max(3, height - out.length - 1);
+  S.page = Math.max(1, room - 1);
+  S.mapScroll = Math.max(0, Math.min(S.mapScroll || 0, lines.length - room));
+  out.push(...lines.slice(S.mapScroll, S.mapScroll + room));
+  if (lines.length > room) out.push(C.faint('  lines ' + (S.mapScroll + 1) + '-' + Math.min(lines.length, S.mapScroll + room) + ' of ' + lines.length));
+  return out;
+}
+
+function bodyMapping(S) {
+  const j = S.mapJob;
+  if (!j) return [' ' + bold('Starting\u2026')];
+  return [' ' + reading(S), C.gray(' ' + (mapOf(S).map ? 'Much has changed since the last map, so it is updated first.' : 'The first session here gets a map of the project, and so does every one after it.') + ' Then Claude Code starts.'), '',
+    ...j.files.map((f, i) => C.faint(i === j.files.length - 1 ? '  \u2570\u2500 ' : '  \u251c\u2500 ') + (i === j.files.length - 1 ? C.text(f) : C.gray(f))), '',
+    '  ' + pad(C.text('enter'), 8) + C.gray('start now, without waiting for the map'), '  ' + pad(C.text('esc'), 8) + C.gray('back; Opus reads on')];
 }
 
 function bodyProfile(S, height) {
@@ -1031,11 +1348,13 @@ const PLACEHOLDER = {
   project: 'Search projects, or type / for commands',
   model: 'Press 1-5 or enter, or type / for commands',
   launch: 'Press enter to launch, or type / for commands',
+  map: 'Enter updates the map, or type / for commands',
+  mapping: 'The session starts by itself',
   profile: 'Space toggles a block, or type / for commands',
   ask: 'For example: fix the login button, it does nothing when i click it',
   busy: 'One moment\u2026',
   quiz: 'Or type your own answer',
-  review: 'Type what to change, for example: shorter, exact style, also add dark mode',
+  review: 'Type what to change, for example: shorter, 2 hours, also add dark mode',
   new: 'Project name',
   open: 'Path to a folder',
 };
@@ -1070,6 +1389,7 @@ function renderFrame(S) {
     }
   }
   const msg = S.message ? ['  ' + C.gray('⎿  ') + (S.message.kind === 'err' ? C.err(S.message.text) : S.message.kind === 'ok' ? C.ok(S.message.text) : C.text(S.message.text))] : [];
+  if (S.mapJob && !['map', 'mapping', 'launch'].includes(S.screen)) msg.unshift('  ' + C.claude('\u25cf ') + C.gray('Opus is reading the project for its map \u00b7 ' + S.mapJob.read + ' files'));
   if (S.task) msg.unshift('  ' + C.claude('\u25cf ') + C.gray(S.task));
   const showCursor = inverse(' ');
   let inputLines = [C.text('> ') + (S.input ? S.input + showCursor : showCursor + C.faint(PLACEHOLDER[S.screen] || ''))];
@@ -1080,12 +1400,13 @@ function renderFrame(S) {
     inputLines[inputLines.length - 1] += showCursor;
   }
   const inputBox = box(inputLines, W);
-  const fixed = 1 + msg.length + inputBox.length + under.length;
+  const header = renderHeader(S);
+  const fixed = header.length + 1 + msg.length + inputBox.length + under.length;
   const height = Math.max(6, (S.rows || 30) - 1 - fixed);
-  const bodies = { project: bodyProject, model: bodyModel, launch: bodyLaunch, ask: bodyAsk, busy: bodyBusy, quiz: bodyQuiz, review: bodyReview, profile: bodyProfile, new: bodyNew, open: bodyOpen };
+  const bodies = { project: bodyProject, model: bodyModel, launch: bodyLaunch, map: bodyMap, mapping: bodyMapping, ask: bodyAsk, busy: bodyBusy, quiz: bodyQuiz, review: bodyReview, profile: bodyProfile, new: bodyNew, open: bodyOpen };
   let body = bodies[S.screen](S, height);
   if (body.length > height) body = body.slice(0, height);
-  return [...body, '', ...msg, ...inputBox, ...under].map((l) => trunc(l, W));
+  return [...header, ...body, '', ...msg, ...inputBox, ...under].map((l) => trunc(l, W));
 }
 
 // ---------------------------------------------------------------- arguments
@@ -1094,6 +1415,7 @@ const HELP = [
   '',
   'Usage: bcc [folder] [options]',
   '       bcc audit [folder]                           Anthropic\'s prompt audit of your instructions',
+  '       bcc map [folder]                             make or update the project map and print it',
   '',
   '  folder               project folder (default: pick in the UI; "." = this folder)',
   '  -m, --model <name>   fable | opus | sonnet | haiku (or a full model ID)',
@@ -1101,9 +1423,10 @@ const HELP = [
   '      --mode <mode>    interactive | autonomous',
   '      --style <style>  normal | exact | team (Fable plans, Opus codes) | research',
   '      --code <mode>    Code Mode, experimental: auto | on | off',
-  '  -t, --task "<text>"  what you want to do; Sonnet writes the prompt and tunes the profile',
-  '  -a, --auto           automatic: Sonnet also picks the model, effort and code mode',
-  '  -c, --continue       continue the last conversation in the folder',
+  '  -t, --task "<text>"  what you want to do; Opus asks, writes the prompt and tunes the profile',
+  '      --time <time>    deadline for a --task: 45m, 2h or none (Claude sees it with "timeleft")',
+  '  -a, --auto           automatic: Opus also picks the model, effort and code mode',
+  '  -c, --continue       continue the last conversation in the folder (with -t: Opus writes a follow-up)',
   '  -r, --resume         pick a conversation to resume',
   '  -y, --yes            launch right away, no UI (a --task is then sent as you wrote it)',
   '      --dry-run        print the Claude Code command and exit',
@@ -1112,9 +1435,9 @@ const HELP = [
 ].join('\n');
 
 function parseArgs(argv) {
-  const a = { path: null, model: null, effort: null, mode: null, session: null, yes: false, dryRun: false, style: null, codeMode: null, task: null, auto: false, version: false, help: false, command: null, errors: [] };
-  // "audit" is a command; use ./audit for a folder with that name.
-  if (argv[0] === 'audit') { a.command = argv[0]; argv = argv.slice(1); }
+  const a = { path: null, model: null, effort: null, mode: null, session: null, yes: false, dryRun: false, style: null, codeMode: null, task: null, minutes: null, auto: false, version: false, help: false, command: null, errors: [] };
+  // "audit" and "map" are commands; use ./audit for a folder with that name.
+  if (argv[0] === 'audit' || argv[0] === 'map') { a.command = argv[0]; argv = argv.slice(1); }
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
     const next = () => { const v = argv[++i]; if (v === undefined) a.errors.push(x + ' needs a value'); return v; };
@@ -1127,6 +1450,7 @@ function parseArgs(argv) {
       case '--style': { const v = next(); if (v && !STYLE_VALUES.includes(v)) a.errors.push('Style must be one of: ' + STYLE_VALUES.join(', ')); else a.style = v; break; }
       case '--code': { const v = next(); if (v && !CODE_VALUES.includes(v)) a.errors.push('Code mode must be auto, on or off'); else a.codeMode = v; break; }
       case '-t': case '--task': a.task = next(); break;
+      case '--time': { const v = next(); if (v === undefined) break; a.minutes = B.parseMinutes(v); if (a.minutes === null) a.errors.push('--time must be a time such as 45m, 2h or none (at most 24h)'); break; }
       case '-a': case '--auto': a.auto = true; break;
       case '-c': case '--continue': a.session = 'continue'; break;
       case '-r': case '--resume': a.session = 'resume'; break;
@@ -1140,12 +1464,19 @@ function parseArgs(argv) {
   }
   if (a.auto && (a.yes || a.dryRun)) a.errors.push('--auto shows its choices first, so it does not work with --yes or --dry-run');
   if (a.auto && a.model) a.errors.push('--auto picks the model; leave out --model, or leave out --auto');
+  if (a.minutes && (a.yes || a.dryRun) && !a.task) a.errors.push('--time needs a --task, because the deadline is part of the first message');
+  if (a.auto && a.session) a.errors.push('--auto starts a new conversation, so it does not work with --continue or --resume');
   return a;
 }
 
 // ---------------------------------------------------------------- runtime
 function dataDir() {
   return path.join(process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming'), 'Better Claude');
+}
+
+// Claude Code has ended: the map follows what the session changed.
+function afterSession(core, project) {
+  if (core.mapAfterSession(project)) console.log(C.claude('\u25c6 better-claude') + C.gray('  Opus updates the project map in the background. You can close this window.'));
 }
 
 function commandLine(spec) {
@@ -1184,6 +1515,23 @@ function main() {
     return;
   }
 
+  if (args.command === 'map') {
+    const project = path.resolve(args.path || '.');
+    if (!isDir(project)) { console.error('Not a folder: ' + project); process.exitCode = 1; return; }
+    const show = (l) => { if (process.stderr.isTTY) process.stderr.write('\r' + E + 'K' + l); };
+    try {
+      const now = core.mapState(project);
+      const call = now.status === 'fresh' ? { done: Promise.resolve(now) } : core.buildMap(project, ({ read, file }) => show(C.gray(trunc('Opus is reading the project \u00b7 ' + read + ' files \u00b7 ' + file, (process.stderr.columns || 100) - 1))));
+      call.done.then((state) => {
+        show('');
+        const width = Math.min(process.stdout.columns || 110, 140);
+        const lines = mapLines(null, state, width - 1);
+        console.log((process.stdout.isTTY ? lines : lines.map(strip)).join('\n'));
+      }, (e) => { show(''); console.error(e.message); process.exitCode = 1; });
+    } catch (e) { console.error(e.message); process.exitCode = 1; }
+    return;
+  }
+
   const build = (opts) => {
     const { spec } = core.buildLaunch(opts);
     return spec;
@@ -1195,9 +1543,12 @@ function main() {
     if (!isDir(project)) { console.error('Not a folder: ' + project); process.exitCode = 1; return; }
     const known = st.projects.find((x) => norm(x.path) === norm(project));
     const modelKey = args.model || (known && known.model) || config.model || 'opus';
+    const mode = args.mode || config.mode;
+    const minutes = args.task ? args.minutes || 0 : 0;
     const opts = {
-      project, model: modelKey, effort: args.effort || (config.effort || {})[modelKey] || 'auto', mode: args.mode || config.mode,
-      style: args.style || config.style, codeMode: args.codeMode || config.codeMode, session: args.session || 'new', prompt: args.task || '',
+      project, model: modelKey, minutes, effort: args.effort || (config.effort || {})[modelKey] || 'auto', mode,
+      style: args.style || config.style, codeMode: args.codeMode || config.codeMode, session: args.session || 'new',
+      prompt: minutes ? B.message({ prompt: args.task, minutes }, { mode }) : args.task || '',
     };
     if (!st.env.claude && !args.dryRun) { console.error('Claude Code was not found on PATH.'); process.exitCode = 1; return; }
     const spec = build(opts);
@@ -1206,8 +1557,8 @@ function main() {
       console.log('# profile: ' + spec.promptFile + ' (~' + spec.promptTokens + ' tokens)');
       return;
     }
-    core.rememberProject(project, modelKey);
-    run(spec);
+    core.rememberProject(project, modelKey, opts.session === 'continue' ? undefined : opts.session === 'new' ? opts.prompt : '');
+    run(spec, () => afterSession(core, project));
     return;
   }
 
@@ -1241,6 +1592,13 @@ function main() {
     stdin.pause();
   };
 
+  // One repaint per batch of keys, so pasting a long text stays fast.
+  let queued = false;
+  const redraw = () => {
+    if (queued || closed) return;
+    queued = true;
+    setImmediate(() => { queued = false; if (!closed) paint(renderFrame(S)); });
+  };
   const S = createState({
     config, env: st.env, userEffort: st.userEffort, projects: st.projects, cwd: process.cwd(),
     version: st.version, userCodeMode: st.userCodeMode,
@@ -1253,13 +1611,18 @@ function main() {
         let spec;
         try { spec = build(opts); } catch (e) { say(S, e.message, 'err'); return; }
         // Automatic picks a model for one task; that is not the project's usual model.
-        core.rememberProject(opts.project, opts.auto ? undefined : opts.model);
+        // The first message stays the start of a follow-up, also after an earlier follow-up.
+        core.rememberProject(opts.project, opts.auto ? undefined : opts.model, opts.session === 'continue' ? undefined : opts.session === 'new' ? opts.prompt || '' : '');
         teardown();
-        run(spec);
+        run(spec, () => {
+          if (S.mapJob) { S.mapJob.cancel(); S.mapJob = null; } // this process ends now, so a new one takes over
+          afterSession(core, opts.project);
+        });
       },
       assist: (input) => core.assist(input),
       redraw: () => redraw(),
       buildGraph: (dir, onLine) => core.buildGraph(dir, onLine),
+      buildMap: (dir, onProgress, fresh) => core.buildMap(dir, onProgress, fresh),
       // Hands the terminal to Claude Code, then comes back to this UI.
       audit: async (project) => {
         teardown();
@@ -1278,23 +1641,18 @@ function main() {
   if (args.style) setStyle(S, args.style);
   S.fixed = ['mode', 'style'].filter((k) => args[k]);
   if (args.effort) S.effort = { ...S.effort, [S.model]: args.effort };
-  if (args.session) S.session = args.session;
+  if (args.session === 'continue' && S.ctx && !S.ctx.sessions) say(S, 'This folder has no conversation to continue yet, so this starts a new one.');
+  else if (args.session) S.session = args.session;
+  S.minutes = args.minutes;
   if (opened) {
     if (args.model || args.style || args.task) { S.screen = 'launch'; focusLaunch(S); } // the model question is settled
     if (args.task || args.auto) openAsk(S, args.auto);
     if (args.task) { S.request = args.task.trim(); startAssist(S, {}); }
   }
 
-  // One repaint per batch of keys, so pasting a long text stays fast.
-  let queued = false;
-  const redraw = () => {
-    if (queued || closed) return;
-    queued = true;
-    setImmediate(() => { queued = false; if (!closed) paint(renderFrame(S)); });
-  };
-  const clock = setInterval(() => { if (S.screen === 'busy') redraw(); }, 250);
+  const clock = setInterval(() => { if (S.screen === 'busy' || S.mapJob) redraw(); }, 250);
   clock.unref();
-  out.write(E + '?25l' + E + '?2004h' + renderHeader(S).join('\n') + '\n');
+  out.write(E + '?25l' + E + '?2004h');
   redraw();
 
   readline.emitKeypressEvents(stdin, { escapeCodeTimeout: 50 });
@@ -1308,11 +1666,11 @@ function main() {
     S.width = out.columns || S.width;
     S.rows = out.rows || S.rows;
     if (closed) return;
-    out.write(E + '2J' + E + 'H' + renderHeader(S).join('\n') + '\n');
+    out.write(E + '2J' + E + 'H');
     prevLines = 0;
     redraw();
   });
-  process.on('exit', () => { if (!closed) out.write('\r' + E + '?2004l' + E + '?25h'); });
+  process.on('exit', () => { if (S.mapJob) S.mapJob.cancel(); if (!closed) out.write('\r' + E + '?2004l' + E + '?25h'); });
 }
 
 module.exports = {
