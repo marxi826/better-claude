@@ -29,6 +29,26 @@ test('other times are not a time limit', () => {
     assert.strictEqual(H.timeFrom(text), null, text);
 });
 
+test('a time in the thing that is built is not a time limit for Claude', () => {
+  for (const text of ['add 1h timeframe', 'add 24h volume to the dashboard', 'add 5m and 15m timeframes', 'add 1h, 4h and 1d charts', 'the chart has 1h candles. add 5m', 'add 5 minute cooldown to the bot', 'add 10 minutes to the session expiry',
+    'work on the 1h', 'the bot should continue for 30 minutes after entry', 'make the bot keep going for 2 hours then stop', 'wait for the entry and continue for 30 minutes', 'it should finish in 10 minutes but it hangs',
+    'if you have 5 min data use it', 'spend at most 1h of api quota', 'give the user 10 more minutes before logout', 'give the user 10 more minutes', 'show another 30 minutes', 'add another 5 minute candle', 'add a time limit of 10 minutes to the quiz', 'the quiz time limit is 10 minutes',
+    'write "you have 15 minutes" above the button', 'tell the user you have 15 minutes', 'make the video 2 minutes max'])
+    assert.strictEqual(H.timeFrom(text), null, text);
+  const env = session();
+  setTime(480, { env, now: 0 });
+  const note = H.onPrompt('add 1h timeframe', env, MIN);
+  assert.strictEqual(msLeft(env, MIN), 479 * MIN, 'a running deadline stays as it is');
+  assert.match(note.hookSpecificOutput.additionalContext, /not a time that is part of the task/, 'Claude can still set one that the hook did not see');
+});
+
+test('a real limit is still seen next to other words', () => {
+  const set = { 'add 1h timeframe, you have 40 minutes': 40, 'fix the login and finish it in 2 hours': 120, 'ok, continue for 1h': 60, '/next build the page. you have 1 hour': 60, 'fix the bot and you have 30 minutes to finish': 30, 'Deadline: 2h': 120, 'you have 2 hours, no simple version': 120, 'you have 30 minutes and then report': 30 };
+  for (const [text, minutes] of Object.entries(set)) assert.deepStrictEqual(H.timeFrom(text), { minutes, add: false }, text);
+  const add = { 'ok take another 15 minutes': 15, 'add another 30 minutes': 30, 'looks good, 1 more hour': 60, 'keep going for another 1 hour': 60, 'add 10 minutes to the deadline': 10 };
+  for (const [text, minutes] of Object.entries(add)) assert.deepStrictEqual(H.timeFrom(text), { minutes, add: true }, text);
+});
+
 test('a new message after the time is up drops the old deadline; a new limit replaces it', () => {
   const env = session();
   setTime(10, { env, now: 0 });

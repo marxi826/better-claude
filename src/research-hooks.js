@@ -12,6 +12,7 @@
 // A hook must never break the session: every error ends it quietly with no output.
 const fs = require('fs');
 const path = require('path');
+const { KEEP } = require('./compact-hooks');
 
 const RESEARCH_DIR = 'research';
 // The Opus 5.5 guide: stop after two or three automatic continuations, so a run that is
@@ -91,7 +92,8 @@ function stateFile(stateDir, sessionId) {
 
 function run(event, launch, input) {
   const plans = findPlans(launch.project, launch.since);
-  if (event === 'precompact') return compactInstructions(plans);
+  // This hook stands in for the one of the other styles, so it says what that one says too.
+  if (event === 'precompact') return KEEP + '\n\n' + compactInstructions(plans);
   if (event === 'start') return afterCompact(plans);
   if (event !== 'stop' || !launch.stateDir) return null;
   const file = stateFile(launch.stateDir, input.session_id);

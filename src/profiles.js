@@ -20,7 +20,8 @@ const GUIDES = {
   haiku: 'https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5',
   ccBest: 'https://code.claude.com/docs/en/best-practices',
   fable51: 'https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-1',
-  sonnet: 'https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5',
+  sonnet: 'https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-6',
+  sonnet55: 'https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5',
   best: 'https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices',
 };
 
@@ -65,17 +66,18 @@ const MODELS = [
   },
   {
     key: 'sonnet',
-    id: 'claude-sonnet-5-5',
-    name: 'Sonnet 5.5',
+    id: 'claude-sonnet-5-6',
+    name: 'Sonnet 5.6',
     family: 'Sonnet',
     tagline: 'Fast and efficient. Everyday coding and tool use.',
     accent: '#5fb3f0',
     recommendedEffort: 'medium',
+    minClaude: '2.1.354',
     guide: GUIDES.sonnet,
     tips: [
-      'Effort levels are recalibrated. Start at medium for agentic coding, low for quick questions.',
-      'At low effort it can report code as done without running a check. The verification block fixes this.',
-      'At xhigh and max it starts its own review rounds and reviewer subagents. Keep routine work at high or below.',
+      'Start at medium. Low costs less and often still gives better results than Sonnet 5.5, but it checks its work less.',
+      'It works more thoroughly than Sonnet 5.5, so the same task costs about 10 percent more in Claude Code.',
+      'Try max last: it can use many more tokens without a better result, and long research can run until the context is full.',
       'For the hardest long-horizon work, Anthropic recommends an Opus model.',
     ],
   },
@@ -97,6 +99,10 @@ const MODELS = [
 ];
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+// "Always the full version" asks for more than the words of the request, and some guides' blocks forbid just that. Such a
+// block has "withFull": [its sentence, what stands there while "Always the full version" is on]. See textOf().
+const STOP_WHEN_FULL = 'When the full version of what the user asked for is done and checked, stop and report. If you think something outside it would help, mention it at the end instead of doing it.';
 
 // on: 'always' | 'interactive' | 'autonomous' | 'never'  (default state per mode)
 const MODULES = [
@@ -204,6 +210,7 @@ const MODULES = [
       'Do what I asked. If you notice other work worth doing, list it at the end and leave it alone.',
       'For a bug that\'s hard to reproduce, or a risky change like a migration, check as much as you need to.',
     ].join('\n'),
+    withFull: ['Do what I asked. If you notice other work worth doing, list it at the end and leave it alone.', 'If you notice work outside what I asked for, list it at the end and leave it alone.'],
   },
   {
     id: 'opus-independent', models: ['opus'], on: 'autonomous', origin: 'verbatim',
@@ -269,52 +276,69 @@ const MODULES = [
     text: 'Only correct an earlier statement when the error would change the user\'s code, conclusions, or decisions. State corrections plainly and briefly, then continue the task. For slips that change nothing for the user, make the fix and move on without noting it.',
   },
 
-  // ---------------------------------------------------------------- Sonnet 5.5
+  // ---------------------------------------------------------------- Sonnet 5.6
+  // The 5.6 guide: run your existing prompts first, and add its text only where you see the behavior it describes.
+  // So the blocks from the 5.5 guide stay, and the new ones are off, except the progress updates.
   {
     id: 'sonnet-carry-through', models: ['sonnet'], on: 'always', origin: 'verbatim',
     title: 'Carry the work through, then stop',
-    why: 'At low and medium effort Sonnet 5.5 sometimes checks in before a coding task is done; at every level it adds unrequested tests, docs and files. Paragraph one keeps it working; paragraph two keeps it in scope.',
-    source: GUIDES.sonnet + '#steer-initiative-and-scope',
+    why: 'Sonnet can check in before a coding task is done, and it adds things nobody asked for. Paragraph one keeps it working; paragraph two keeps it in scope. From the Sonnet 5.5 guide. With "Always the full version" on, paragraph two leaves out the ban on features, because that block asks for them.',
+    source: GUIDES.sonnet55 + '#steer-initiative-and-scope',
     text: [
       'Keep working until everything the user asked for is done, and only stop to ask when you can\'t go on without the user or before a risky step.',
       '',
       'When the work the user asked for is done and checked, stop and report. Don\'t add features, tests, files, docs, or refactors that weren\'t asked for. If you think one would help, mention it at the end instead of doing it.',
     ].join('\n'),
+    withFull: ['When the work the user asked for is done and checked, stop and report. Don\'t add features, tests, files, docs, or refactors that weren\'t asked for. If you think one would help, mention it at the end instead of doing it.', STOP_WHEN_FULL],
   },
   {
     id: 'sonnet-high-effort-focus', models: ['sonnet'], on: 'always', style: { research: false }, origin: 'verbatim',
     title: 'No self-started review rounds',
-    why: 'At xhigh and max Sonnet 5.5 starts its own review and hardening rounds, sometimes with reviewer subagents. At max effort this text cut session cost by about a third with no change in quality. Harmless at lower effort. Off in the Research style, where checking claims with the verifier subagent is part of the task.',
-    source: GUIDES.sonnet + '#steer-initiative-and-scope',
+    why: 'At xhigh and max Sonnet can start its own review and hardening rounds, sometimes with reviewer subagents. On Sonnet 5.5 at max effort this text cut session cost by about a third with no change in quality. Harmless at lower effort. Off in the Research style, where checking claims with the verifier subagent is part of the task.',
+    source: GUIDES.sonnet55 + '#steer-initiative-and-scope',
     text: 'When the work the user asked for is done and its checks pass, stop and report. Don\'t start extra rounds of review or hardening on your own, and don\'t launch reviewer subagents unless the user asked for a review. If you think a deeper review is worth doing, say so at the end.',
   },
   {
     id: 'sonnet-ideas-first', models: ['sonnet'], on: 'always', origin: 'verbatim',
     title: 'Ideas mean ideas',
-    why: 'On open-ended requests Sonnet 5.5 can start building something when you only wanted ideas or a plan.',
-    source: GUIDES.sonnet + '#steer-initiative-and-scope',
+    why: 'On open-ended requests Sonnet can start building something when you only wanted ideas or a plan. From the Sonnet 5.5 guide.',
+    source: GUIDES.sonnet55 + '#steer-initiative-and-scope',
     text: 'When the user asks for ideas, options, or a plan, give them that and stop. Don\'t start building or changing anything until they say to go ahead.',
   },
   {
     id: 'verify-real-check', models: ['sonnet', 'haiku'], on: 'always', origin: 'verbatim',
     title: 'Real verification before "done"',
-    why: 'Mostly at low effort, Sonnet 5.5 and Haiku 5.5 can report a change as done without a check that exercises it (for example, tests never ran because dependencies were missing). Both guides give this same paragraph; it makes skipped checks rare at slightly higher cost.',
-    source: GUIDES.sonnet + '#verification-on-coding-tasks',
+    why: 'Mostly at low effort, Sonnet and Haiku can report a change as done without a check that exercises it (for example, tests never ran because dependencies were missing). The Sonnet 5.5 and Haiku 5.5 guides give this same paragraph; it makes skipped checks rare at slightly higher cost.',
+    source: GUIDES.sonnet55 + '#verification-on-coding-tasks',
     text: 'When you change code that can be run, built, or type-checked, run a real check that exercises the change before reporting it done: the project\'s tests, type-checker, or build, or the changed command itself. A syntax-only check, or a check command that failed to start, does not count; if all that is missing is the project\'s declared dependencies, install them with its own package manager and lockfile (for example, npm install or pip install -r requirements.txt), never through sudo or the system package manager, unless told not to. Only if no real check can run here, say which one you did not run and why instead of reporting the change as done.',
   },
   {
     id: 'sonnet-search', models: ['sonnet'], on: 'always', origin: 'verbatim',
     title: 'Search for details that change',
-    why: 'Sonnet 5.5 sometimes answers from training knowledge when a search would catch details that changed, such as current library APIs, limits or prices.',
-    source: GUIDES.sonnet + '#tool-use-in-chat-and-knowledge-work',
+    why: 'Sonnet sometimes answers from training knowledge when a search would catch details that changed, such as current library APIs, limits or prices. From the Sonnet 5.5 guide.',
+    source: GUIDES.sonnet55 + '#tool-use-in-chat-and-knowledge-work',
     text: 'Use the search tool to check specifics that may have changed since your training, such as what is allowed, required, or charged, even when you feel confident. For researched work such as a report or a comparison, gather current sources rather than writing from your training knowledge.',
   },
   {
-    id: 'sonnet-progress', models: ['sonnet'], on: 'interactive', origin: 'adapted',
-    title: 'Intent line and closing recap',
-    why: 'Long tool-calling turns can look silent. The guide says Sonnet 5.5 follows a system-prompt request for a line before the first tool call and a short recap at the end, which helps most with a person in the loop.',
+    id: 'sonnet-progress', models: ['sonnet'], on: 'interactive', origin: 'verbatim',
+    title: 'Plan first, short updates',
+    why: 'Sonnet 5.6 can make many tool calls before it says anything. With this text it shared its plan before the first tool call in Anthropic\'s tests (output tokens +8%).',
     source: GUIDES.sonnet + '#user-facing-progress-updates',
-    text: 'Before your first tool call, say in a line what you are about to do. When you finish, close with a short recap of what you did and what you found.',
+    text: 'Before you start, tell the user in a sentence or two what you plan to do. While you work, give the user a short update alongside your next tool call whenever you start a major new part of the work, change your plan, or launch something slow.',
+  },
+  {
+    id: 'sonnet-reports', models: ['sonnet'], on: 'never', origin: 'verbatim',
+    title: 'Complete final reports',
+    why: 'Turn on if the reports of Sonnet 5.6 leave out things that failed or were not tested. In Anthropic\'s tests on office tasks they left out key facts less often, and were 20 to 25 percent longer.',
+    source: GUIDES.sonnet + '#final-reports',
+    text: 'When you report on your work, mention every change you made and anything important that failed, that you assumed, or that you didn\'t read or test. Only state as fact what your tool results show. Leave out routine steps.',
+  },
+  {
+    id: 'sonnet-web-research', models: ['sonnet'], on: 'never', origin: 'verbatim',
+    title: 'Limit long web research',
+    why: 'Sonnet 5.6 can search for too long. This cut web calls and input tokens by 30 percent or more in Anthropic\'s tests. The researcher subagent always has it; turn it on here when Sonnet itself searches too much.',
+    source: GUIDES.sonnet + '#long-web-research',
+    text: 'Search results are long and your context window is limited. Run only a few searches at a time, and write your answer once each part of the question has a good source, instead of re-checking facts you already have.',
   },
 
   // ---------------------------------------------------------------- Haiku 5.5
@@ -327,6 +351,7 @@ const MODULES = [
       'Keep working until everything the user asked for is done, and only stop to ask when you can\'t go on without the user or before a risky step.',
       'When the work the user asked for is done and checked, stop and report. Don\'t add new features, docs, or refactors that weren\'t asked for. If you think one would help, mention it at the end instead of doing it.',
     ].join('\n'),
+    withFull: ['When the work the user asked for is done and checked, stop and report. Don\'t add new features, docs, or refactors that weren\'t asked for. If you think one would help, mention it at the end instead of doing it.', STOP_WHEN_FULL],
   },
   {
     id: 'haiku-search', models: ['haiku'], on: 'always', origin: 'verbatim',
@@ -505,7 +530,7 @@ const MODULES = [
     id: 'research-search', models: ['fable', 'opus', 'haiku'], on: 'never', style: { research: true }, tune: true, origin: 'verbatim',
     title: 'Gather current sources',
     why: 'The Sonnet 5.5 guide\'s text for research and knowledge work: models sometimes answer from training knowledge when a search would catch details that changed. Sonnet has it always; the research style gives it to the other models. The setup assistant switches it off when the answer is entirely in the project.',
-    source: GUIDES.sonnet + '#tool-use-in-chat-and-knowledge-work',
+    source: GUIDES.sonnet55 + '#tool-use-in-chat-and-knowledge-work',
     text: 'Use the search tool to check specifics that may have changed since your training, such as what is allowed, required, or charged, even when you feel confident. For researched work such as a report or a comparison, gather current sources rather than writing from your training knowledge.',
   },
   {
@@ -663,12 +688,13 @@ function researchAgents() {
   return {
     researcher: {
       description: 'Researches one part of a larger question and writes its findings to a notes file. Give it one part per run: the objective, the output format, which tools and sources to use, the path of its notes file, and where its part ends. Start several at the same time for parts that do not depend on each other.',
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
       effort: 'medium',
       disallowedTools: ['Agent'],
       prompt: [
         'You are a researcher in a research team. The lead, another Claude model, gives you one part of a larger question. Research that part, as the brief describes it, and nothing else.',
-        'Start with short, broad searches to see what is available, then narrow the focus. Make independent searches and file reads at the same time. Prefer primary sources, such as official documentation, papers, filings, source code and original data, over secondary sources such as content farms and SEO pages. Check each important fact in more than one independent source when you can.',
+        'Start with short, broad searches to see what is available, then narrow the focus. Prefer primary sources, such as official documentation, papers, filings, source code and original data, over secondary sources such as content farms and SEO pages. When your part depends on one fact, look for a second, independent source for it.',
+        block('sonnet-web-research'),
         block('research-search'),
         'Write your findings to the notes file that the brief names. For each finding, give its source (a link or a file path), the date of the source when it has one, and how sure you are. Say what you could not find or confirm. Do not change any other file in the project.',
         safety,
@@ -729,6 +755,9 @@ function isEnabled(mod, modelKey, mode, overrides, style = 'normal') {
   return defaultOn(mod, modelKey, mode, style);
 }
 
+// The text of a block as the prompt gets it. full: "Always the full version" is on.
+const textOf = (mod, full) => (full && mod.withFull ? mod.text.split(mod.withFull[0]).join(mod.withFull[1]) : mod.text);
+
 // What "{sources}" becomes when nobody named the sources, as in a preview before launch.
 const DEFAULT_SOURCES = 'the files and folders in this project';
 
@@ -739,7 +768,9 @@ const DEFAULT_SOURCES = 'the files and folders in this project';
 function composePrompt({ modelKey, mode = 'interactive', style = 'normal', overrides = {}, custom = '', globalCustom = '', sources }) {
   getModel(modelKey);
   const where = typeof sources === 'string' ? sources.trim().replace(/[.\s]+$/, '') : DEFAULT_SOURCES;
-  const enabled = modulesFor(modelKey).filter((m) => isEnabled(m, modelKey, mode, overrides, style))
+  const on = modulesFor(modelKey).filter((m) => isEnabled(m, modelKey, mode, overrides, style));
+  const full = on.some((m) => m.id === 'general-full');
+  const enabled = on.map((m) => ({ ...m, text: textOf(m, full) }))
     .filter((m) => where || !m.text.includes('{sources}'))
     .map((m) => (m.text.includes('{sources}') ? { ...m, text: m.text.split('{sources}').join(where) } : m));
   const parts = [
@@ -782,7 +813,7 @@ function compatWarnings({ claudeVersion, modelKey, codeMode }) {
   return out;
 }
 
-const api = { MODELS, MODULES, MODES, STYLES, EFFORTS, GUIDES, DEFAULT_SOURCES, styleFor, teamAgents, researchAgents, sessionAgents, SUBAGENT_MODEL, SUBAGENT_EFFORT, getModel, modulesFor, defaultOn, isEnabled, composePrompt, estimateTokens,
+const api = { MODELS, MODULES, MODES, STYLES, EFFORTS, GUIDES, DEFAULT_SOURCES, styleFor, teamAgents, researchAgents, sessionAgents, SUBAGENT_MODEL, SUBAGENT_EFFORT, getModel, modulesFor, defaultOn, isEnabled, textOf, composePrompt, estimateTokens,
   suggestedEffort, versionAtLeast, compatWarnings };
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 else globalThis.BCProfiles = api;

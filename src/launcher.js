@@ -60,11 +60,13 @@ function spawnClaude(claude, args, opts) {
 function run(spec, after = () => {}) {
   console.log(banner(spec));
   process.on('SIGINT', () => {}); // Ctrl+C belongs to Claude Code, not to this wrapper.
-  const child = spawnClaude(spec.claude, spec.args, { cwd: spec.cwd, env: sessionEnv(spec) });
-  child.on('error', (e) => {
+  const failed = (e) => {
     console.error('\nBetter Claude: could not start Claude Code (' + spec.claude + '): ' + e.message);
     process.exit(1);
-  });
+  };
+  let child;
+  try { child = spawnClaude(spec.claude, spec.args, { cwd: spec.cwd, env: sessionEnv(spec) }); } catch (e) { return failed(e); } // such as a command line that is too long
+  child.on('error', failed);
   const end = (code) => {
     try { after(); } catch { /* never in the way of leaving */ }
     process.exit(code || 0);

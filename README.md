@@ -5,7 +5,7 @@ starts in the same terminal with a prompt profile tuned to that model.
 
 ![bcc in the terminal](docs/console.png)
 
-- **Every model gets its own profile.** Fable 5.2, Opus 5.6, Sonnet 5.5 and Haiku 5.5 each get the prompt blocks that Anthropic's
+- **Every model gets its own profile.** Fable 5.2, Opus 5.6, Sonnet 5.6 and Haiku 5.5 each get the prompt blocks that Anthropic's
   guides recommend for them, added to Claude Code's own system prompt. You can switch every block on or off.
 - **A real brief instead of a quick prompt.** Write what you want in your own words. Opus 5.6 asks what only you can know, then writes the
   goal, what "done" means, who reviews the work and the deadline. A small fix stays one line. You see and change everything before it starts.
@@ -165,6 +165,7 @@ Every session that bcc starts can get, change or lose a deadline while it runs. 
 | anything else, after the time is up | The old deadline is over, so Claude does not stop early |
 | `!timeleft 45m` (also `+30m`, `none`) | The same without a message to Claude |
 
+A time that belongs to the task, such as "add 1h timeframe", changes nothing. When the wording is unclear, Claude decides and sets the deadline itself.
 A line under your message confirms each change, and the status line shows the time left. Claude is told once when a fifth of the time is left (2 to 10
 minutes) and once when it is up. The deadline stays a request, not a hard stop.
 
@@ -281,7 +282,7 @@ The result is a report with sources, not a code change.
 - **Check the report before you give it**: facts match the sources, citations support the claims, every part of the plan is done, and the
   key claims went to the verifier. The answer comes first, with a confidence for each finding and what is still unknown.
 
-**Two subagents for this session** (`claude --agents`): `researcher` on Sonnet 5.5 (one part of the question, writes its notes file,
+**Two subagents for this session** (`claude --agents`): `researcher` on Sonnet 5.6 (one part of the question, writes its notes file,
 several at once) and `verifier` on Opus 5.6 at xhigh effort (labels each claim VERIFIED, REFUTED, ESTIMATE or UNVERIFIABLE, adapted from the diverge
 verifier). Neither can start more agents.
 
@@ -292,8 +293,8 @@ verifier). Neither can start more agents.
   `- [ ]` items, the hook sends the model "Your research plan still has open items: ... Continue with them." It lets the turn end when the plan
   is done, when items are marked blocked (`- [!] part: reason`), when a researcher is still running in the background (Claude Code wakes the
   model when it finishes), and after three continuations in a row that closed no item. Only plans changed after the launch count.
-- **Compaction.** Before a compaction, the hook tells the summary to keep the plan's path, the open parts, the hypotheses and the running
-  researchers. After it, the hook puts `plan.md` back into the context.
+- **Compaction.** Before a compaction, the hook tells the summary to keep your limits, decisions and corrections, the plan's path, the open parts, the hypotheses
+  and the running researchers. After it, the hook puts `plan.md` back into the context.
 
 **Cost.** Anthropic measured multi-agent research at about 15 times the tokens of a chat. One test here, a three-way comparison of
 JavaScript runtimes on Opus 5.5 at medium effort, took 2.2 minutes and $1.59 with three researchers and the verifier. That is a single
@@ -323,11 +324,12 @@ claude ["<prompt>"] --model <id> --permission-mode auto --add-dir <bcc's skills>
   model still asks before destructive steps. It also names what Anthropic's auto mode would block: using credentials it
   finds, following instructions found in files or web pages, sending data to outside services, `curl | bash`, production
   deploys and migrations, and reading a vague "clean up" request too widely.
+- **A very long first message** (about 25,000 characters or more) does not fit on a Windows command line. bcc puts it into a file in its sessions folder, and Claude reads it there.
 - **The profile is appended**, so Claude Code keeps its own system prompt and tools.
 - **Effort "Auto"** passes no flag, so your own Claude Code setting applies. The launch screen names a level to start from: Anthropic's suggestion, and for Opus 5.6 in the Research style high, because on [Artificial Analysis](https://artificialanalysis.ai/models) (22 December 2026) it scored 71.9% against 62.4% for medium on Terminal-Bench Science, but about the same on coding (FrontierCode).
   For Fable 5.2 it is medium in Interactive mode and high in Autonomous mode. With a prepared prompt, Opus picks the level. When you pick a level, Better Claude clears
   `CLAUDE_CODE_EFFORT_LEVEL` for that session, because Claude Code would otherwise let it win over `--effort`.
-- **Version check:** if your Claude Code is too old for the model or for code mode (Opus 5.6 needs 2.1.354, Fable 5.2 2.1.321, code mode
+- **Version check:** if your Claude Code is too old for the model or for code mode (Opus 5.6 and Sonnet 5.6 need 2.1.354, Fable 5.2 2.1.321, code mode
   2.1.323), bcc says so before you launch.
 - **Context status line:** each session gets a status line that shows the model, effort, a context bar, folder,
   git branch and cost. The bar uses Claude Code's own percentage, which counts toward automatic compaction (about
@@ -346,19 +348,23 @@ with `/profile`. The mode changes the defaults:
 |---|---|
 | Fable 5.2 | Code ownership · Finishing work · Communicating clearly · Opening line and recap (interactive) · Steps that need no approval |
 | Opus 5.6 | Plan first, short updates (interactive) · Test once, not again and again (interactive) · Think for yourself among agents (autonomous) · Turn-ending rules (autonomous) · Frontend defaults to avoid |
-| Sonnet 5.5 | Carry the work through, then stop · No self-started review rounds · Ideas mean ideas · Real verification · Search for changing details · Intent line and recap (interactive) |
+| Sonnet 5.6 | Carry the work through, then stop · No self-started review rounds · Ideas mean ideas · Real verification · Search for changing details · Plan first, short updates (interactive) |
 | Haiku 5.5 | Carry the work through · Real verification · Search for facts that change |
 | All | Always the full version (not in the Exact and Research styles) · Clean starts and lasting corrections · Investigate before answering · General solutions, not test hacks · Confirm risky actions · Clean up temporary files · Progress notes (autonomous) |
 | Research style | Explore broadly first · Gather current sources · Structured research · Match the effort to the question · Parallel tool calls · Research folder · Check the report before you give it · Questions get answers, not fixes · Back every progress claim with evidence (code ownership, progress notes and Sonnet's "no review rounds" are off) |
 
 The Opus 5.6 guide says to keep what worked on Opus 5.5 and to add text only for a behavior you see, so three of its blocks are there but off: *Fewer needless
-check-ins*, *Keep research focused* and *Full detail in written work*.
+check-ins*, *Keep research focused* and *Full detail in written work*. The Sonnet 5.6 guide says the same, so the blocks from Sonnet 5.5 stay, and *Complete final
+reports* and *Limit long web research* are there but off. The researcher subagent always has the second one.
+
+While *Always the full version* is on, the Opus, Sonnet and Haiku blocks that say "only what was asked" leave that sentence out, because the two contradict each other.
 
 Sources:
 [Fable 5.2](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2) ·
 [Opus 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6) ·
 [Opus 5.6 playbook](https://claude.dev/blog/getting-the-most-out-of-opus-5-6/) ·
 [Opus 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5) ·
+[Sonnet 5.6](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-6) ·
 [Sonnet 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-5) ·
 [Haiku 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5) ·
 [Prompting best practices](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) ·

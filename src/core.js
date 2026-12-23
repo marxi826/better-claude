@@ -423,6 +423,21 @@ function splitArgs(str) {
   return out;
 }
 
+// Windows starts no program with a longer command line than 32,767 characters, and cmd.exe takes only 8,191.
+const MAX_COMMAND = { exe: 32000, cmd: 8000 };
+const commandLength = (claude, args) => [claude, ...args].reduce((n, a) => n + a.length + (a.match(/["\\]/g) || []).length + 3, 0);
+
+// A first message that is too long for the command line goes into a file, and Claude is told to read it. The file has
+// a folder of its own, so that Claude may read this message and not the files of other sessions.
+function messageInFile(message, base) {
+  const dir = base + '.message';
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'message.md');
+  const command = (message.match(/^\/[\w:-]+\s+/) || [''])[0]; // "/goal ..." stays a command
+  fs.writeFileSync(file, message.slice(command.length));
+  return { dir, text: command + 'Read the file "' + fwd(file) + '" first, all of it. It is my message to you, too long for the command line. Then do what it says, as if I had written it here.' };
+}
+
 function fwd(p) { return p.replace(/\\/g, '/'); }
 
 // Settings for one session, passed with --settings: the context status line, Code Mode
@@ -533,6 +548,11 @@ function buildLaunch(opts) {
   if (session === 'continue') args.push('--continue');
   if (session === 'resume') args.push('--resume');
   args.push(...splitArgs(config.extraArgs));
+  if (firstMessage && commandLength(env.claude || '', args) > (/\.(cmd|bat)$/i.test(env.claude || '') ? MAX_COMMAND.cmd : MAX_COMMAND.exe)) {
+    const { dir, text } = messageInFile(firstMessage, base);
+    args[0] = text;
+    args.splice(args.indexOf('--add-dir'), 0, '--add-dir', dir);
+  }
 
   const minutes = opts.minutes > 0 ? opts.minutes : 0;
   // The deadline lives in a file, so it can change while the session runs (timeleft.js).
@@ -597,7 +617,7 @@ function pruneSessions() {
   try {
     for (const f of fs.readdirSync(dir)) {
       const p = path.join(dir, f);
-      if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+      if (fs.statSync(p).mtimeMs < cutoff) fs.rmSync(p, { recursive: true, force: true });
     }
   } catch { /* ignore */ }
 }

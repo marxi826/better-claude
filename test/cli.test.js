@@ -56,7 +56,7 @@ test('parseArgs reads folder, model, effort and flags; rejects bad values', () =
 test('resolveModel accepts keys, IDs and names', () => {
   assert.strictEqual(cli.resolveModel('claude-opus-5-6'), 'opus');
   assert.strictEqual(cli.resolveModel('claude-opus-5-5'), null, 'an older version is not silently another model');
-  assert.strictEqual(cli.resolveModel('Sonnet 5.5'), 'sonnet');
+  assert.strictEqual(cli.resolveModel('Sonnet 5.6'), 'sonnet');
   assert.strictEqual(cli.resolveModel('HAIKU'), 'haiku');
   assert.strictEqual(cli.resolveModel('fable'), 'fable');
   assert.strictEqual(cli.resolveModel('gpt'), null);
@@ -185,7 +185,7 @@ test('assistant: request -> review -> start, without changing the saved settings
   await settle(); await settle();
   assert.strictEqual(S.screen, 'review');
   const text = screenText(S).replace(/\s+/g, ' ');
-  for (const part of ['Sonnet 5.5', 'effort medium', 'Exact task', 'code mode on', 'Back every progress claim with evidence (added)', 'A small bug fix.', PLAN.prompt]) assert.ok(text.includes(part), 'review shows: ' + part);
+  for (const part of ['Sonnet 5.6', 'effort medium', 'Exact task', 'code mode on', 'Back every progress claim with evidence (added)', 'A small bug fix.', PLAN.prompt]) assert.ok(text.includes(part), 'review shows: ' + part);
   key(S, 'return');
   assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'sonnet', effort: 'medium', mode: 'interactive', style: 'exact', codeMode: 'on', session: 'new', prompt: PLAN.prompt, overrides: PLAN.overrides, auto: true });
   assert.strictEqual(saved.length, before, 'a setup for one task must not become the default');

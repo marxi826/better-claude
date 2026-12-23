@@ -10,8 +10,12 @@ const { readTime, setTime, report } = require('./timeleft');
 
 const UNIT = '(?:h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?)';
 const TIME = '((?:\\d+(?:\\.\\d+)?\\s*h(?:ours?|rs?)?\\s*(?:and\\s+)?\\d+\\s*m(?:in(?:ute)?s?)?)|(?:\\d+(?:\\.\\d+)?|half an|an|one)\\s*' + UNIT + ')\\b';
-const NOT = '(?!\\s*(?:ago|old|delay|timeout|interval|cache|video|audio|long|chart|candle|window|timer))';
-const find = (text, ...patterns) => { for (const p of patterns) { const m = text.match(new RegExp(p, 'i')); if (m) return m[1]; } return null; };
+// A time limit is a clause of its own: "you have 2 hours", not "add 2 hour candles" or "you have 1h, 4h and 1d charts".
+const END = '(?=\\s*(?:$|[.!?;:)\\n]|,(?!\\s*\\d)|(?:and|so|but|then)\\b(?!\\s+\\d)|(?:please|pls|max(?:imum)?|total|left|now|from now|until|or less|for (?:this|it|that|all|everything|now)|to (?:finish|do|fix|build|make|complete|work|get|write|solve|implement))\\b))';
+const LEAD = '(?:(?:please|pls|now|ok(?:ay)?|yes|no|just|then|so|and|alright|good|great|nice|thanks|perfect|claude|(?:you|u) (?:can|should|must|may|have to))[,\\s]+)*';
+const SENTENCE = '(?:^|[.!?\\n])\\s*' + LEAD; // where an order to Claude starts
+const CLAUSE = '(?:^|[.!?,;:\\n])\\s*' + LEAD;
+const ME = '(?:it|you|u|yourself|him|claude)';
 
 function toMinutes(t) {
   const s = t.toLowerCase().replace(/\s+and\s+/, ' ');
@@ -21,26 +25,50 @@ function toMinutes(t) {
   return m ? Math.round(Number(m[1])) || null : parseMinutes(n);
 }
 
-// { minutes, add } when the user's words set a time limit, else null. Careful on purpose: "the job takes 2 hours" is not one.
+// The first pattern that fits, unless "not" fits what stands before the time in the same sentence.
+function find(text, patterns, not) {
+  for (const p of patterns) {
+    for (const m of text.matchAll(new RegExp(p, 'gi'))) {
+      const at = m.index + m[0].lastIndexOf(m[1]);
+      if (!not || !not.test(text.slice(0, at).split(/[.!?\n]/).pop())) return m[1];
+    }
+  }
+  return null;
+}
+// The time belongs to the thing that is built, not to Claude.
+const PRODUCT = /\b(?:if|when|once|unless|users?|customers?|players?|visitors?|clients?|says?|saying|label|banner|popup)\b/i;
+const FEATURE = /\b(?:add|implement|build|create|show|display|make)\b|\b(?:users?|customers?|players?|visitors?|clients?)\b/i;
+
+// { minutes, add } when the user's words set a time limit, else null. Careful on purpose: a wrong deadline makes Claude
+// stop early, and a missed one costs little, because onPrompt then asks Claude to set it with "timeleft".
 function timeFrom(prompt) {
-  const text = String(prompt).replace(/<pasted_content[\s\S]*?<\/pasted_content[^>]*>/g, ' ').replace(/```[\s\S]*?```/g, ' ');
+  const text = String(prompt).replace(/<pasted_content[\s\S]*?<\/pasted_content[^>]*>/g, ' ').replace(/`{3}[\s\S]*?`{3}/g, ' ')
+    .replace(/"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`/g, ' x ').trim().replace(/^\/[\w:-]+\s+/, ''); // "/next you have 1 hour"
   if (/\b(?:no|without (?:a |any )?|remove (?:the |that )?|forget (?:the |that )?|drop (?:the |that )?|ignore (?:the |that )?)\s*(?:deadline|time limit)\b/i.test(text)) return { minutes: 0, add: false };
-  const more = find(text,
-    '\\b(?:another|(?:give|add|extend|take|have|you get)\\b[^.\\n]{0,30}?\\b(?:by|extra|another|more))\\s+' + TIME + NOT,
-    '\\badd\\s+' + TIME + NOT,
-    '\\b(\\d+(?:\\.\\d+)?)\\s*more\\s*(?:hours?|minutes?|mins?|hrs?)\\b',
-    TIME.replace(/\\\\b$/, '') + '\\s+(?:more|extra)\\b');
+  const more = find(text, [
+    CLAUSE + '(?:(?:take|have|use|add|give ' + ME + ')\\s+)?(?:another|an extra|extra)\\s+' + TIME + END,
+    SENTENCE + '(?:work|continue|keep going|keep working|go on|spend)\\s+(?:on (?:it|this|that)\\s+)?(?:for\\s+)?(?:another|an extra|extra)\\s+' + TIME + END,
+    '\\bextend\\s+(?:it|the deadline|the time(?: limit)?)\\s+by\\s+' + TIME + END,
+    SENTENCE + 'add\\s+(\\d+(?:\\.\\d+)?\\s*(?:hours?|min(?:ute)?s?))(?=\\s*(?:$|[.!?\\n]|(?:please|pls|more|to the (?:deadline|time|clock))\\b))',
+    CLAUSE + TIME + '\\s+(?:more|extra)' + END,
+  ]) || find(text, [CLAUSE + '(?:(?:take|have|use|add|give ' + ME + ')\\s+)?(\\d+(?:\\.\\d+)?\\s*more\\s*(?:hours?|minutes?|mins?|hrs?))' + END]);
   if (more) {
-    const unit = /^[\d.]+$/.test(more) ? more + (new RegExp(more.replace('.', '\\.') + '\\s*more\\s*h', 'i').test(text) ? 'h' : 'm') : more;
-    const minutes = toMinutes(unit);
+    const minutes = toMinutes(more.replace(/\s*more\s*/i, ' '));
     if (minutes) return { minutes, add: true };
   }
-  const t = find(text,
-    '\\b(?:deadline|time limit|timebox)\\b[^.\\n\\d]{0,25}?' + TIME,
-    TIME + '\\s*(?:deadline|time limit|limit|max(?:imum)?)\\b',
-    '\\b(?:you|u|he|claude)(?:\\s+(?:have|has|got|get)|\\\'ve(?: got)?)\\s+(?:only |just |about |up to |max |now )*' + TIME + NOT,
-    '\\b(?:work|continue|keep going|keep working|go on|spend)\\b[^.\\n\\d]{0,30}?\\b(?:for|up to|max)?\\s*' + TIME + NOT,
-    '\\b(?:finish|be done|be ready|do (?:it|this|that|all))\\b[^.\\n\\d]{0,20}?\\b(?:in|within)\\s+' + TIME + NOT);
+  const limit = '(?:deadline|time limit|timebox)';
+  const t = find(text, [
+    '(?:^|[.!?,;:\\n]\\s*|\\b(?:the|a|your|my|new|hard|now|with|and|has|have|is)\\s+)' + limit + '\\b[^.\\n\\d]{0,15}?' + TIME + END,
+    TIME + '\\s*' + limit + END,
+  ], FEATURE) || find(text, [
+    '\\b(?:you|u|he|claude)(?:\\s+(?:have|has|got|get)|\\\'ve(?: got)?)\\s+(?:only |just |about |up to |max |now )*' + TIME + END,
+  ], PRODUCT) || find(text, [
+    CLAUSE + '(?:in |within )?' + TIME + '\\s*(?:limit|max(?:imum)?)' + END,
+    SENTENCE + '(?:work|continue|keep going|keep working|go on|spend)\\b[^.\\n\\d]{0,30}?\\b(?:for|up to|max)\\s+(?:about |up to |max )?' + TIME + END,
+    CLAUSE + 'spend\\s+' + TIME + END,
+    CLAUSE + '(?:finish|be done|be ready|do (?:it|this|that|all))\\b[^.\\n\\d]{0,20}?\\b(?:in|within)\\s+' + TIME + END,
+    '\\band finish (?:it|this|that|all|everything)\\s+(?:in|within)\\s+' + TIME + END,
+  ]);
   const minutes = t && toMinutes(t);
   return minutes ? { minutes, add: false } : null;
 }
@@ -69,7 +97,7 @@ function onPrompt(prompt, env = process.env, now = Date.now()) {
     setTime(0, { env, now });
     return context('UserPromptSubmit', 'The earlier deadline is over and no longer counts: the user wrote again and wants this done. There is no deadline now.', 'Better Claude: the old deadline is over. Write "you have 30 minutes" to set a new one');
   }
-  const hint = /\d\s*(?:h|hours?|hrs?|m|mins?|minutes?)\b|\bdeadline\b/i.test(prompt) ? ' If the user gives you a time limit in this message, set it with the command "timeleft 45m".' : '';
+  const hint = /\d\s*(?:h|hours?|hrs?|m|mins?|minutes?)\b|\b(?:an|another|one) hour\b|\bdeadline\b/i.test(prompt) ? ' If the user gives you a time limit for your own work in this message, and not a time that is part of the task, set it with the command "timeleft 45m".' : '';
   if (old.end) return context('UserPromptSubmit', 'Deadline: ' + report(old.end - now) + hint);
   return hint ? context('UserPromptSubmit', hint.trim() + ' Otherwise ignore this note.') : null;
 }

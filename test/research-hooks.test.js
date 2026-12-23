@@ -89,6 +89,7 @@ test('compaction: the summary is told what to keep, and the plan comes back afte
   const p = project('compacted', { 'llm-pricing': '# Question\nWhat do the APIs cost?\n- [x] list providers\n- [ ] compare prices' });
   const launch = { project: p, since: 0, stateDir: dir };
   assert.match(hook('precompact', launch, {}), /keep: the path of the research plan research\/llm-pricing\/plan\.md; the parts of the plan that are still open/);
+  assert.ok(hook('precompact', launch, {}).startsWith(require('../src/compact-hooks').KEEP), 'and the limits and corrections of the user, as in every style');
   const after = hook('start', launch, { source: 'compact' });
   assert.strictEqual(after.hookSpecificOutput.hookEventName, 'SessionStart');
   assert.match(after.hookSpecificOutput.additionalContext, /research\/llm-pricing\/plan\.md:\n# Question\nWhat do the APIs cost\?\n- \[x\] list providers\n- \[ \] compare prices/);

@@ -70,6 +70,19 @@ test('blocks do not contradict each other (found by /doctor prompt-audit)', () =
   }
 });
 
+test('"Always the full version" is not contradicted by a block that forbids more than was asked', () => {
+  const bans = /Do what I asked\.|Don't add (new )?features|features, tests, files, docs/;
+  for (const m of P.MODELS) for (const mode of Object.keys(P.MODES)) {
+    const t = P.composePrompt({ modelKey: m.key, mode });
+    assert.ok(t.includes('# Always the full version') && !bans.test(t), m.key + ' ' + mode);
+  }
+  for (const key of ['opus', 'sonnet', 'haiku']) {
+    assert.match(P.composePrompt({ modelKey: key, style: 'exact' }), bans, key + ': the exact style keeps the guide\'s own words');
+    assert.match(P.composePrompt({ modelKey: key, overrides: { 'general-full': false } }), bans, key + ': so does a profile without the full version');
+  }
+  for (const m of P.MODULES.filter((x) => x.withFull)) assert.ok(m.text.includes(m.withFull[0]), m.id + ': the sentence to replace is in the text');
+});
+
 test('the Opus unattended block is the very last text, as its guide asks', () => {
   const t = P.composePrompt({ modelKey: 'opus', mode: 'autonomous', custom: 'MINE', globalCustom: 'ALL' });
   assert.ok(t.indexOf('MINE') < t.indexOf('A standing instruction from the user'));
@@ -106,7 +119,8 @@ test('compatWarnings names the Claude Code version a choice needs', () => {
   assert.strictEqual(w.length, 2);
   assert.match(w[0], /Fable 5\.2 needs Claude Code 2\.1\.321 or later/);
   assert.match(w[1], /Code mode needs Claude Code 2\.1\.323 or later/);
-  assert.deepStrictEqual(P.compatWarnings({ claudeVersion: '2.1.322', modelKey: 'sonnet', codeMode: 'off' }), []);
+  assert.deepStrictEqual(P.compatWarnings({ claudeVersion: '2.1.322', modelKey: 'haiku', codeMode: 'off' }), []);
+  assert.match(P.compatWarnings({ claudeVersion: '2.1.353', modelKey: 'sonnet', codeMode: 'off' })[0], /Sonnet 5\.6 needs Claude Code 2\.1\.354 or later/);
   assert.match(P.compatWarnings({ claudeVersion: '2.1.353', modelKey: 'opus', codeMode: 'off' })[0], /Opus 5\.6 needs Claude Code 2\.1\.354 or later/);
 });
 
@@ -140,7 +154,7 @@ test('research style: Fable and Opus start at high effort, medium for building',
 test('research style brings a Sonnet researcher and an Opus verifier; neither can start agents', () => {
   const a = P.sessionAgents('opus', 'research');
   assert.deepStrictEqual(Object.keys(a), ['researcher', 'verifier', 'reviewer']);
-  assert.deepStrictEqual([a.researcher.model, a.verifier.model], ['claude-sonnet-5-5', 'claude-opus-5-6']);
+  assert.deepStrictEqual([a.researcher.model, a.verifier.model], ['claude-sonnet-5-6', 'claude-opus-5-6']);
   assert.deepStrictEqual([a.researcher.effort, a.verifier.effort, a.reviewer.effort], ['medium', 'xhigh', 'xhigh']);
   for (const x of Object.values(a)) {
     assert.ok(x.disallowedTools.includes('Agent'));

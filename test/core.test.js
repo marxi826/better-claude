@@ -19,7 +19,7 @@ test('buildLaunch starts in auto mode, or bypass when chosen, and appends the mo
   assert.strictEqual(core.buildLaunch({ project: proj, model: 'opus' }).spec.args[2], '--dangerously-skip-permissions');
   core.saveConfig({ permissions: 'auto' });
   const { spec } = core.buildLaunch({ project: proj, model: 'sonnet', effort: 'auto', mode: 'interactive', session: 'new' });
-  assert.deepStrictEqual(spec.args.slice(0, 4), ['--model', 'claude-sonnet-5-5', '--permission-mode', 'auto']);
+  assert.deepStrictEqual(spec.args.slice(0, 4), ['--model', 'claude-sonnet-5-6', '--permission-mode', 'auto']);
   const i = spec.args.indexOf('--append-system-prompt-file');
   assert.ok(i > 0);
   assert.ok(fs.readFileSync(spec.args[i + 1], 'utf8').includes('run a real check'));
@@ -129,6 +129,31 @@ test('a session from the assistant starts with its prompt first and its own bloc
   assert.strictEqual(core.buildLaunch({ project: proj, model: 'opus' }).spec.args[0], '--model');
 });
 
+test('a first message that is too long for the command line goes into a file that Claude reads', () => {
+  const long = 'Fix this:\n' + 'a "quoted" line of a long log\n'.repeat(1500);
+  const { spec } = core.buildLaunch({ project: proj, model: 'opus', prompt: long });
+  const file = spec.args[0].match(/^Read the file "([^"]+)" first/)[1];
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), long.trim());
+  assert.strictEqual(path.resolve(argAfter(spec, '--add-dir')), path.resolve(path.dirname(file)), 'Claude may read it');
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(file)), ['message.md'], 'and nothing else');
+  assert.strictEqual(spec.args.filter((a) => a === '--add-dir').length, 2, 'the session skills stay');
+  assert.strictEqual(execFileSync(process.execPath, ['-e', 'console.log("started")', ...spec.args], { encoding: 'utf8' }).trim(), 'started');
+  assert.match(core.buildLaunch({ project: proj, model: 'opus', prompt: '/code-review ' + long }).spec.args[0], /^\/code-review Read the file /);
+  const short = 'x'.repeat(5000);
+  assert.strictEqual(core.buildLaunch({ project: proj, model: 'opus', prompt: short }).spec.args[0], short);
+});
+
+test('old session files and message folders are removed', () => {
+  const data = path.join(dir, 'data'), sessions = path.join(data, 'sessions');
+  const old = new Date(Date.now() - 20 * 24 * 3600 * 1000);
+  fs.mkdirSync(path.join(sessions, 'a.message'));
+  fs.writeFileSync(path.join(sessions, 'a.message', 'message.md'), 'x');
+  fs.writeFileSync(path.join(sessions, 'b.prompt.md'), 'x');
+  for (const f of ['a.message', 'b.prompt.md']) fs.utimesSync(path.join(sessions, f), old, old);
+  core.init(data);
+  assert.deepStrictEqual(['a.message', 'b.prompt.md'].map((f) => fs.existsSync(path.join(sessions, f))), [false, false]);
+});
+
 test('team style: Fable leads and an Opus coder is defined; other models ignore it', () => {
   const { spec } = core.buildLaunch({ project: proj, model: 'fable', style: 'team' });
   const agents = JSON.parse(argAfter(spec, '--agents'));
@@ -213,7 +238,7 @@ test('research style: researcher and verifier agents, hooks for this session, re
   fs.writeFileSync(path.join(p, 'notes.md'), 'x');
   const { spec } = core.buildLaunch({ project: p, model: 'opus', style: 'research', mode: 'autonomous' });
   assert.deepStrictEqual(Object.keys(JSON.parse(argAfter(spec, '--agents'))), ['researcher', 'verifier', 'reviewer']);
-  assert.deepStrictEqual(Object.values(JSON.parse(argAfter(spec, '--agents'))).map((a) => a.model), ['claude-sonnet-5-5', 'claude-opus-5-6', 'claude-opus-5-6']);
+  assert.deepStrictEqual(Object.values(JSON.parse(argAfter(spec, '--agents'))).map((a) => a.model), ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-opus-5-6']);
   assert.match(fs.readFileSync(path.join(p, '.git', 'info', 'exclude'), 'utf8'), /^research\/$/m);
   const text = fs.readFileSync(spec.promptFile, 'utf8');
   assert.ok(text.includes('list and open the files and folders in this project and its git history that could'), 'Better Claude names the folder when no assistant did');

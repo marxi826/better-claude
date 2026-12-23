@@ -1326,7 +1326,7 @@ function bodyProfile(S, height) {
   const hl = items[S.sel.profile] || items[0];
   const detail = [C.faint(' ' + '─'.repeat(Math.max(10, W - 2)))];
   wrap(hl.why, W - 6).slice(0, 3).forEach((l) => detail.push(C.gray('  ' + l)));
-  const textLines = wrap(hl.text, W - 8);
+  const textLines = wrap(P.textOf(hl, enabledBlocks(S).some((b) => b.id === 'general-full')), W - 8);
   textLines.slice(0, 5).forEach((l) => detail.push(C.faint('  │ ') + l));
   if (textLines.length > 5) detail.push(C.faint('  │ …'));
   const listH = Math.max(4, height - out.length - detail.length);
