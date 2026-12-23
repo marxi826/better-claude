@@ -7,6 +7,7 @@ const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 const profiles = require('./profiles');
 const assistant = require('./assistant');
+const projectMap = require('./map');
 
 const HOME = os.homedir();
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
@@ -30,11 +31,12 @@ const DEFAULT_CONFIG = {
   custom: {},            // { fable: 'extra text' }
   globalCustom: '',
   session: 'new',        // 'new' | 'continue' | 'resume'
-  projects: [],          // [{ path, lastOpened, model, pinned }]
+  projects: [],          // [{ path, lastOpened, model, pinned, lastPrompt }]
   importClaudeProjects: true,
   newProjectRoot: path.join(HOME, 'projects'),
   gitInit: true,
   statusLine: true,
+  map: 'auto',           // the project map: 'auto' (made before a session that has none) | 'off'
   extraArgs: '',
 };
 
@@ -64,7 +66,7 @@ function writeConfig() {
 }
 
 const SAVABLE = ['model', 'mode', 'style', 'codeMode', 'effort', 'overrides', 'custom', 'globalCustom', 'session', 'importClaudeProjects',
-  'newProjectRoot', 'gitInit', 'statusLine', 'extraArgs'];
+  'newProjectRoot', 'gitInit', 'statusLine', 'map', 'extraArgs'];
 
 // Several bcc windows can run at the same time and share one file, so take over
 // what another one saved before changing anything.
@@ -197,12 +199,15 @@ function listProjects() {
   return list;
 }
 
-function rememberProject(p, model) {
+// prompt: the message the assistant prepared. A follow-up in the same folder starts from it.
+const MAX_LAST_PROMPT = 6000;
+function rememberProject(p, model, prompt) {
   syncConfig();
   const key = path.resolve(p).toLowerCase();
   const existing = config.projects.find((x) => path.resolve(x.path).toLowerCase() === key);
   if (existing) { existing.lastOpened = Date.now(); existing.model = model || existing.model; }
   else config.projects.push({ path: path.resolve(p), lastOpened: Date.now(), model, pinned: false });
+  if (prompt !== undefined) config.projects.find((x) => path.resolve(x.path).toLowerCase() === key).lastPrompt = prompt.slice(0, MAX_LAST_PROMPT);
   writeConfig();
 }
 
@@ -294,6 +299,30 @@ function projectStats(dir, { maxEntries = 20000, maxMs = 1200 } = {}) {
   return { files, truncated, large: files >= LARGE_PROJECT, types };
 }
 
+// The project map, see map.js. Never throws: a project without a map still opens.
+function mapState(dir) {
+  try { return projectMap.state(dataDir, dir); } catch { return { status: 'none', files: 0 }; }
+}
+function buildMap(dir, onProgress, fresh = false) {
+  const { claude } = detectEnv();
+  if (!claude) throw new Error('Claude Code was not found on PATH.');
+  return projectMap.build({ claude, dataDir, dir: path.resolve(dir), onProgress, fresh });
+}
+
+// The end of a session: brings the map up to date in the background, so the next session finds a good one.
+// Runs as a process of its own, because this terminal may be closed now. Returns whether it started.
+function mapAfterSession(dir, start = spawn) {
+  if (config.map === 'off') return false;
+  const { status, updating } = mapState(dir);
+  if (updating || !['none', 'changed', 'old'].includes(status)) return false;
+  try {
+    const child = start(process.execPath, [path.join(SRC, 'cli.js'), 'map', path.resolve(dir)], { cwd: dataDir, detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => { /* the next session makes it */ });
+    child.unref();
+    return true;
+  } catch { return false; }
+}
+
 // The graphify code graph of a project, or null.
 function graphInfo(dir) {
   try { return { builtAt: fs.statSync(path.join(dir, 'graphify-out', 'graph.json')).mtimeMs }; } catch { return null; }
@@ -375,6 +404,7 @@ function projectContext(projectPath) {
     branch: gitBranch(dir),
     stats: projectStats(dir),
     graph: graphInfo(dir),
+    map: mapState(dir),
     sessions: info.sessions,
     lastActive: info.lastActive,
   };
@@ -430,6 +460,7 @@ function defaultSources(dir) {
 // opts: project, model, effort, mode, style, codeMode, session, and for a session set up by
 // the assistant: prompt (the first message), overrides (profile blocks, only for this session),
 // sources (research style: what the project holds) and auto (the assistant also picked the model).
+// minutes: the deadline. The clock starts here, and the session gets the command "timeleft".
 function buildLaunch(opts) {
   const env = detectEnv();
   const model = profiles.getModel(opts.model || config.model);
@@ -442,7 +473,10 @@ function buildLaunch(opts) {
   // A conversation that ran in Code Mode can only be resumed in Code Mode, so never force it off there.
   let codeMode = opts.codeMode || config.codeMode;
   if (codeMode === 'off' && session !== 'new') codeMode = 'auto';
-  const profile = profiles.composePrompt({
+  // A conversation that goes on keeps the prompt it started with, so only a new one gets the map.
+  const known = session === 'new' && config.map !== 'off' ? mapState(cwd) : null;
+  const map = known && known.map ? projectMap.toPrompt(known.map, known) : '';
+  const profile = [profiles.composePrompt({
     modelKey: model.key,
     mode,
     style,
@@ -450,7 +484,7 @@ function buildLaunch(opts) {
     custom: (config.custom || {})[model.key] || '',
     globalCustom: config.globalCustom || '',
     sources,
-  });
+  }), map].filter((t) => t.trim()).join('\n\n');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const base = path.join(dataDir, 'sessions', stamp + '-' + model.key);
   const promptFile = base + '.prompt.md';
@@ -482,6 +516,7 @@ function buildLaunch(opts) {
   if (session === 'resume') args.push('--resume');
   args.push(...splitArgs(config.extraArgs));
 
+  const minutes = opts.minutes > 0 ? opts.minutes : 0;
   const shownCodeMode = codeMode === 'auto' ? (userCodeMode() === 'on' ? 'on' : 'off') : codeMode;
   const spec = {
     cwd,
@@ -497,7 +532,16 @@ function buildLaunch(opts) {
     ...(research ? { sources, researchHooks: !!(settings && settings.hooks) } : {}),
     promptTokens: profiles.estimateTokens(profile),
     promptFile,
-    env: { BETTER_CLAUDE: '1', BETTER_CLAUDE_MODEL: model.name, BETTER_CLAUDE_MODE: mode },
+    mapTokens: profiles.estimateTokens(map),
+    minutes,
+    env: {
+      ...(process.env.CLAUDE_CODE_SUBAGENT_EFFORT ? {} : { CLAUDE_CODE_SUBAGENT_EFFORT: profiles.SUBAGENT_EFFORT }),
+      // Under Fable, a subagent without a model of its own would run on Fable too.
+      ...(model.key === 'fable' && !process.env.CLAUDE_CODE_SUBAGENT_MODEL ? { CLAUDE_CODE_SUBAGENT_MODEL: profiles.SUBAGENT_MODEL } : {}),
+      BETTER_CLAUDE: '1', BETTER_CLAUDE_MODEL: model.name, BETTER_CLAUDE_MODE: mode,
+      ...(minutes ? { BETTER_CLAUDE_DEADLINE: String(Date.now() + minutes * 60000) } : {}),
+    },
+    addPath: minutes ? path.join(SRC, 'bin') : null,
     // Claude Code ranks CLAUDE_CODE_EFFORT_LEVEL above --effort, so an effort picked here
     // would be ignored while it is set. The launcher removes it for this session only.
     unsetEnv: effort ? ['CLAUDE_CODE_EFFORT_LEVEL'] : [],
@@ -508,12 +552,17 @@ function buildLaunch(opts) {
 
 // Starts the setup assistant for a request in a project. Returns { done, cancel }.
 // own: the user's own setup, when they chose the model. Without it the assistant picks everything.
-function assist({ project, request, answers, current, change, own }) {
+// followup: the request is the next message for the last conversation in the folder.
+function assist({ project, request, answers, round, current, change, own, followup, minutes }) {
   const env = detectEnv();
   if (!env.claude) throw new Error('Claude Code was not found on PATH.');
   if (!request || !request.trim()) throw new Error('Write what you want to do first.');
   const dir = path.resolve(project);
-  return assistant.ask({ claude: env.claude, workDir: dataDir, facts: assistant.projectFacts(dir, projectStats(dir)), request, answers, current, change, own });
+  const known = config.projects.find((x) => path.resolve(x.path).toLowerCase() === dir.toLowerCase());
+  const { map } = config.map === 'off' ? {} : mapState(dir);
+  const facts = assistant.projectFacts(dir, projectStats(dir)) + (map ? '\n\n' + projectMap.toFacts(map) : '');
+  return assistant.ask({ claude: env.claude, workDir: dataDir, facts, request, answers, round, current, change, own, minutes,
+    followup: followup ? { previous: (known && known.lastPrompt) || '' } : null });
 }
 
 // Keeps the sessions folder small: prompt, settings and research files older than 14 days go.
@@ -543,6 +592,6 @@ function getState() {
 
 module.exports = {
   VERSION, init, getState, saveConfig, listProjects, createProject, projectContext, rememberProject, detectEnv,
-  buildLaunch, assist, userCodeMode, defaultSources, excludeFromGit, projectStats, graphInfo, buildGraph, encodeProjectDir, splitArgs, userEffortDefaults,
+  buildLaunch, assist, userCodeMode, defaultSources, excludeFromGit, projectStats, graphInfo, buildGraph, mapState, buildMap, mapAfterSession, encodeProjectDir, splitArgs, userEffortDefaults,
   _config: () => config,
 };

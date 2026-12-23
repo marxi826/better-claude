@@ -6,6 +6,8 @@ const os = require('os');
 const path = require('path');
 const core = require('../src/core');
 const audit = require('../src/audit');
+const { execFileSync } = require('child_process');
+const { sessionEnv } = require('../src/launcher');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bc-test-'));
 const proj = path.join(dir, 'my project');
@@ -118,7 +120,7 @@ test('a session from the assistant starts with its prompt first and its own bloc
   const { spec } = core.buildLaunch({ project: proj, model: 'opus', prompt: 'Line one.\n- "two"', overrides: { 'general-evidence': true, 'opus-progress': false } });
   assert.strictEqual(spec.args[0], 'Line one.\n- "two"');
   const profile = fs.readFileSync(spec.promptFile, 'utf8');
-  assert.ok(profile.includes('audit each claim against a tool result') && !profile.includes('say in one sentence what you'));
+  assert.ok(profile.includes('audit each claim against a tool result') && !profile.includes('in a sentence or two what you plan'));
   assert.strictEqual(core.buildLaunch({ project: proj, model: 'opus', prompt: '--help me' }).spec.args[0], ' --help me');
   assert.strictEqual(core.buildLaunch({ project: proj, model: 'opus' }).spec.args[0], '--model');
 });
@@ -126,10 +128,32 @@ test('a session from the assistant starts with its prompt first and its own bloc
 test('team style: Fable leads and an Opus coder is defined; other models ignore it', () => {
   const { spec } = core.buildLaunch({ project: proj, model: 'fable', style: 'team' });
   const agents = JSON.parse(argAfter(spec, '--agents'));
-  assert.strictEqual(agents.coder.model, 'claude-opus-5-5');
+  assert.strictEqual(agents.coder.model, 'claude-opus-5-6');
   assert.ok(agents.coder.description && agents.coder.prompt.includes('You are the coder'));
   assert.ok(fs.readFileSync(spec.promptFile, 'utf8').includes('You are the planner and the reviewer'));
-  assert.ok(!core.buildLaunch({ project: proj, model: 'opus', style: 'team' }).spec.args.includes('--agents'));
+  const names = (model, style) => Object.keys(JSON.parse(argAfter(core.buildLaunch({ project: proj, model, style }).spec, '--agents')));
+  assert.deepStrictEqual(names('opus', 'team'), ['worker', 'reviewer'], 'without Fable it is the normal style');
+  assert.deepStrictEqual([names('fable', 'normal'), names('sonnet', 'normal'), names('opus', 'exact')], [['worker', 'reviewer'], ['reviewer'], ['reviewer']]);
+});
+
+test('subagents: medium effort unless they have their own, and Opus under Fable', () => {
+  const env = (model) => core.buildLaunch({ project: proj, model }).spec.env;
+  assert.deepStrictEqual([env('opus').CLAUDE_CODE_SUBAGENT_EFFORT, env('opus').CLAUDE_CODE_SUBAGENT_MODEL], ['medium', undefined]);
+  assert.deepStrictEqual([env('fable').CLAUDE_CODE_SUBAGENT_EFFORT, env('fable').CLAUDE_CODE_SUBAGENT_MODEL], ['medium', 'claude-opus-5-6']);
+});
+
+test('after a session: a big project gets its map in a process of its own, a small one and map off do not', () => {
+  const calls = [];
+  const start = (cmd, args, opts) => { calls.push({ args, opts }); return { on() {}, unref() {} }; };
+  const big = path.join(dir, 'big-one'), small = path.join(dir, 'small-one');
+  fs.mkdirSync(big); fs.mkdirSync(small);
+  for (let i = 0; i < 25; i++) fs.writeFileSync(path.join(big, i + '.js'), 'x');
+  fs.writeFileSync(path.join(small, 'a.js'), 'x');
+  assert.deepStrictEqual([core.mapAfterSession(big, start), core.mapAfterSession(small, start)], [true, false]);
+  assert.deepStrictEqual([calls.length, calls[0].args.slice(1), calls[0].opts.detached], [1, ['map', big], true]);
+  core.saveConfig({ map: 'off' });
+  assert.strictEqual(core.mapAfterSession(big, start), false);
+  core.saveConfig({ map: 'auto' });
 });
 
 test('exact style: scope rules on for every model, code ownership off', () => {
@@ -152,7 +176,7 @@ test('code mode is set per session, and never forced off for a resumed conversat
 });
 
 test('Better Claude contains no code that installs software', () => {
-  for (const f of ['assistant.js', 'cli.js', 'core.js', 'launcher.js', 'audit.js', 'statusline.js', 'research-hooks.js']) {
+  for (const f of ['assistant.js', 'cli.js', 'core.js', 'launcher.js', 'audit.js', 'statusline.js', 'research-hooks.js', 'brief.js', 'timeleft.js']) {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
     assert.ok(!/winget|npm install|uv tool|plugin install|marketplace add|install\.ps1/i.test(src), f);
   }
@@ -162,7 +186,7 @@ test('auto effort ignores a top-level effortLevel in user settings, as Claude Co
   const saved = process.env.CLAUDE_CODE_EFFORT_LEVEL;
   delete process.env.CLAUDE_CODE_EFFORT_LEVEL;
   try {
-    const d = core.userEffortDefaults({ effortLevel: 'high', modelSettings: { 'claude-opus-5-5': { effortLevel: 'low' } } });
+    const d = core.userEffortDefaults({ effortLevel: 'high', modelSettings: { 'claude-opus-5-6': { effortLevel: 'low' } } });
     assert.strictEqual(d.fable, 'medium');
     assert.strictEqual(d.opus, 'low');
     assert.strictEqual(d.sonnet, 'medium');
@@ -181,8 +205,8 @@ test('research style: researcher and verifier agents, hooks for this session, re
   fs.mkdirSync(path.join(p, '.git', 'info'), { recursive: true });
   fs.writeFileSync(path.join(p, 'notes.md'), 'x');
   const { spec } = core.buildLaunch({ project: p, model: 'opus', style: 'research', mode: 'autonomous' });
-  assert.deepStrictEqual(Object.keys(JSON.parse(argAfter(spec, '--agents'))), ['researcher', 'verifier']);
-  assert.deepStrictEqual(Object.values(JSON.parse(argAfter(spec, '--agents'))).map((a) => a.model), ['claude-sonnet-5-5', 'claude-opus-5-5']);
+  assert.deepStrictEqual(Object.keys(JSON.parse(argAfter(spec, '--agents'))), ['researcher', 'verifier', 'reviewer']);
+  assert.deepStrictEqual(Object.values(JSON.parse(argAfter(spec, '--agents'))).map((a) => a.model), ['claude-sonnet-5-5', 'claude-opus-5-6', 'claude-opus-5-6']);
   assert.match(fs.readFileSync(path.join(p, '.git', 'info', 'exclude'), 'utf8'), /^research\/$/m);
   const text = fs.readFileSync(spec.promptFile, 'utf8');
   assert.ok(text.includes('list and open the files and folders in this project and its git history that could'), 'Better Claude names the folder when no assistant did');
@@ -209,5 +233,24 @@ test('research style: the sources the assistant wrote are used, and an empty lis
   assert.ok(!fs.readFileSync(b.promptFile, 'utf8').includes('explore broadly'));
   assert.strictEqual(core.defaultSources(path.join(dir, 'nothing-here')), '');
   const other = core.buildLaunch({ project: proj, model: 'opus', style: 'normal' }).spec;
-  assert.ok(!other.args.includes('--agents') && other.sources === undefined);
+  assert.strictEqual(other.sources, undefined);
+});
+
+test('a deadline puts timeleft on the PATH of the session; without one nothing changes', () => {
+  const { spec } = core.buildLaunch({ project: proj, model: 'opus', prompt: 'x', minutes: 45 });
+  const left = Number(spec.env.BETTER_CLAUDE_DEADLINE) - Date.now();
+  assert.ok(left > 44 * 60000 && left <= 45 * 60000);
+  const env = sessionEnv(spec);
+  const out = execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'timeleft'], { env, encoding: 'utf8' });
+  assert.match(out, /^4[45] minutes left\.\s*$/);
+  const none = core.buildLaunch({ project: proj, model: 'opus', prompt: 'x' }).spec;
+  assert.ok(!('BETTER_CLAUDE_DEADLINE' in none.env) && !none.addPath);
+});
+
+test('the prepared prompt is remembered per project, for a follow-up', () => {
+  core.rememberProject(proj, 'opus', 'Build it.');
+  core.rememberProject(proj, 'opus');
+  assert.strictEqual(core._config().projects.find((x) => x.path === path.resolve(proj)).lastPrompt, 'Build it.');
+  core.rememberProject(proj, 'opus', '');
+  assert.strictEqual(core._config().projects.find((x) => x.path === path.resolve(proj)).lastPrompt, '', 'a new conversation without a brief clears it');
 });

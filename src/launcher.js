@@ -2,6 +2,7 @@
 // Starts Claude Code for one prepared session in this terminal: cli.js calls run(spec).
 // Prints a short banner, then hands the terminal to Claude Code.
 const { spawn } = require('child_process');
+const { formatMinutes } = require('./brief');
 
 const ESC = '\x1b[';
 const rgb = (hex) => { const n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
@@ -17,6 +18,8 @@ function banner(spec) {
     spec.mode,
     ...(spec.style === 'team' ? ['Fable plans, Opus codes'] : spec.style === 'exact' ? ['exact task'] : spec.style === 'research' ? ['research'] : []),
     ...(spec.codeMode === 'on' ? ['code mode'] : []),
+    ...(spec.minutes ? ['deadline ' + bold + formatMinutes(spec.minutes) + reset] : []),
+    ...(spec.mapTokens ? ['project map'] : []),
     'profile ~' + spec.promptTokens + ' tokens',
     fg('#ff6b80') + 'bypass permissions on' + reset,
   ];
@@ -29,11 +32,15 @@ function banner(spec) {
 }
 
 // The environment Claude Code starts with: this process's, minus what the session spec
-// unsets (Windows treats names in any letter case as the same).
+// unsets (Windows treats names in any letter case as the same). addPath: a folder to put first on PATH.
 function sessionEnv(spec, base = process.env) {
   const drop = new Set((spec.unsetEnv || []).map((k) => k.toUpperCase()));
   const env = {};
   for (const [k, v] of Object.entries(base)) if (!drop.has(k.toUpperCase())) env[k] = v;
+  if (spec.addPath) {
+    const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+    env[key] = spec.addPath + (env[key] ? ';' + env[key] : '');
+  }
   return { ...env, ...spec.env };
 }
 
@@ -49,8 +56,8 @@ function spawnClaude(claude, args, opts) {
   return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + line + '"'], { stdio: 'inherit', windowsVerbatimArguments: true, ...opts });
 }
 
-// Runs Claude Code in this terminal and exits the process with its exit code.
-function run(spec) {
+// Runs Claude Code in this terminal and exits the process with its exit code. after: called when it has ended.
+function run(spec, after = () => {}) {
   console.log(banner(spec));
   process.on('SIGINT', () => {}); // Ctrl+C belongs to Claude Code, not to this wrapper.
   const child = spawnClaude(spec.claude, spec.args, { cwd: spec.cwd, env: sessionEnv(spec) });
@@ -58,7 +65,12 @@ function run(spec) {
     console.error('\nBetter Claude: could not start Claude Code (' + spec.claude + '): ' + e.message);
     process.exit(1);
   });
-  child.on('exit', (code) => process.exit(code || 0));
+  const end = (code) => {
+    try { after(); } catch { /* never in the way of leaving */ }
+    process.exit(code || 0);
+  };
+  child.on('exit', end);
+  process.on('SIGHUP', () => end(0)); // the window was closed: Windows gives a few seconds
 }
 
 module.exports = { run, banner, spawnClaude, sessionEnv };
