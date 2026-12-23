@@ -37,6 +37,9 @@ const DEFAULT_CONFIG = {
   gitInit: true,
   statusLine: true,
   map: 'auto',           // the project map: 'auto' (made before a session that has none) | 'off'
+  permissions: 'auto',   // 'auto' (Anthropic's classifier blocks dangerous actions) | 'bypass' (nothing is checked)
+  protectSecrets: true,  // Claude cannot read .env files and keys
+  autoUpdate: true,      // look for a newer Better Claude at the start and install it
   extraArgs: '',
 };
 
@@ -66,7 +69,7 @@ function writeConfig() {
 }
 
 const SAVABLE = ['model', 'mode', 'style', 'codeMode', 'effort', 'overrides', 'custom', 'globalCustom', 'session', 'importClaudeProjects',
-  'newProjectRoot', 'gitInit', 'statusLine', 'map', 'extraArgs'];
+  'newProjectRoot', 'gitInit', 'statusLine', 'map', 'permissions', 'protectSecrets', 'autoUpdate', 'extraArgs'];
 
 // Several bcc windows can run at the same time and share one file, so take over
 // what another one saved before changing anything.
@@ -314,7 +317,7 @@ function buildMap(dir, onProgress, fresh = false) {
 function mapAfterSession(dir, start = spawn) {
   if (config.map === 'off') return false;
   const { status, updating } = mapState(dir);
-  if (updating || !['none', 'changed', 'old'].includes(status)) return false;
+  if (updating || !['none', 'old'].includes(status)) return false;
   try {
     const child = start(process.execPath, [path.join(SRC, 'cli.js'), 'map', path.resolve(dir)], { cwd: dataDir, detached: true, stdio: 'ignore', windowsHide: true });
     child.on('error', () => { /* the next session makes it */ });
@@ -426,20 +429,32 @@ function fwd(p) { return p.replace(/\\/g, '/'); }
 // when the user decides it for this session (Claude Code ignores the variable in project
 // settings, but accepts it here), and the research hooks. One file per session, so sessions
 // do not change each other. researchFile: the launch file the research hooks read, or null.
+// Also outside the project. Not .env.example: it holds no secrets.
+const SECRETS = ['.env', '.env.local', '.env.*.local', '.env.production', '.env.development', '.env.staging', '.env.test', '*.pem', '*.key', '*.pfx', '*.p12', '*.keystore', 'id_rsa', 'id_ed25519', 'id_ecdsa',
+  'credentials.json', 'secrets.json', 'secrets.yml', 'secrets.yaml', 'secrets.toml'].map((p) => 'Read(//**/' + p + ')');
+
 function sessionSettings({ codeMode, nodePath, mode, researchFile = null }) {
   const settings = {};
   if (config.statusLine && nodePath) {
-    settings.statusLine = { type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'statusline.js')) + '"', padding: 0 };
+    settings.statusLine = { type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'statusline.js')) + '"', padding: 0, refreshInterval: 30 }; // the time left also counts down while nothing happens
   }
   if (codeMode === 'on' || codeMode === 'off') settings.env = { [CODE_MODE_VAR]: codeMode === 'on' ? '1' : '0' };
+  if (config.protectSecrets) settings.permissions = { deny: SECRETS };
+  if (nodePath) {
+    const time = (event) => [{ hooks: [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'time-hooks.js')) + '" ' + event, timeout: 10 }] }];
+    settings.hooks = { UserPromptSubmit: time('prompt'), PostToolBatch: time('tools') };
+    const compact = (event) => [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'compact-hooks.js')) + '" ' + event, timeout: 15 }];
+    settings.hooks.PreCompact = [{ hooks: compact('pre') }];
+    settings.hooks.SessionStart = [{ matcher: 'compact', hooks: compact('start') }, { matcher: 'clear', hooks: [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'handover.js')) + '" start', timeout: 10 }] }];
+  }
   if (researchFile && nodePath) {
     const hook = (event) => [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'research-hooks.js')) + '" ' + event + ' "' + fwd(researchFile) + '"', timeout: 15 }];
-    settings.hooks = {
+    Object.assign(settings.hooks, {
       PreCompact: [{ hooks: hook('precompact') }],
-      SessionStart: [{ matcher: 'compact', hooks: hook('start') }],
+      SessionStart: [...settings.hooks.SessionStart, { matcher: 'compact', hooks: hook('start') }],
       // Only for unattended runs: with a person watching, a stop is theirs to answer.
       ...(mode === 'autonomous' ? { Stop: [{ hooks: hook('stop') }] } : {}),
-    };
+    });
   }
   return Object.keys(settings).length ? settings : null;
 }
@@ -460,7 +475,9 @@ function defaultSources(dir) {
 // opts: project, model, effort, mode, style, codeMode, session, and for a session set up by
 // the assistant: prompt (the first message), overrides (profile blocks, only for this session),
 // sources (research style: what the project holds) and auto (the assistant also picked the model).
-// minutes: the deadline. The clock starts here, and the session gets the command "timeleft".
+// minutes: the deadline. The clock starts here.
+const permissionArgs = () => (config.permissions === 'bypass' ? ['--dangerously-skip-permissions'] : ['--permission-mode', 'auto']);
+
 function buildLaunch(opts) {
   const env = detectEnv();
   const model = profiles.getModel(opts.model || config.model);
@@ -496,7 +513,8 @@ function buildLaunch(opts) {
   // First, because options that take lists (such as --add-dir) would swallow it. A leading
   // space keeps a message that starts with "-" from being read as an option.
   if (firstMessage) args.push(firstMessage.startsWith('-') ? ' ' + firstMessage : firstMessage);
-  args.push('--model', model.id, '--dangerously-skip-permissions');
+  args.push('--model', model.id, ...permissionArgs());
+  args.push('--add-dir', path.join(SRC, 'session')); // its skills: /next and /fresh
   if (profile.trim()) args.push('--append-system-prompt-file', promptFile);
   if (effort) args.push('--effort', effort);
   const agents = profiles.sessionAgents(model.key, style);
@@ -517,6 +535,9 @@ function buildLaunch(opts) {
   args.push(...splitArgs(config.extraArgs));
 
   const minutes = opts.minutes > 0 ? opts.minutes : 0;
+  // The deadline lives in a file, so it can change while the session runs (timeleft.js).
+  const timeFile = base + '.time.json';
+  fs.writeFileSync(timeFile, JSON.stringify(minutes ? { end: Date.now() + minutes * 60000, total: minutes * 60000 } : {}));
   const shownCodeMode = codeMode === 'auto' ? (userCodeMode() === 'on' ? 'on' : 'off') : codeMode;
   const spec = {
     cwd,
@@ -528,8 +549,9 @@ function buildLaunch(opts) {
     style,
     codeMode: shownCodeMode,
     session,
+    permissions: config.permissions === 'bypass' ? 'bypass' : 'auto',
     firstMessage,
-    ...(research ? { sources, researchHooks: !!(settings && settings.hooks) } : {}),
+    ...(research ? { sources, researchHooks: !!env.node } : {}),
     promptTokens: profiles.estimateTokens(profile),
     promptFile,
     mapTokens: profiles.estimateTokens(map),
@@ -538,10 +560,13 @@ function buildLaunch(opts) {
       ...(process.env.CLAUDE_CODE_SUBAGENT_EFFORT ? {} : { CLAUDE_CODE_SUBAGENT_EFFORT: profiles.SUBAGENT_EFFORT }),
       // Under Fable, a subagent without a model of its own would run on Fable too.
       ...(model.key === 'fable' && !process.env.CLAUDE_CODE_SUBAGENT_MODEL ? { CLAUDE_CODE_SUBAGENT_MODEL: profiles.SUBAGENT_MODEL } : {}),
+      // A fork copies the whole conversation and runs at the lead's effort. Without forks Claude can also wait for a subagent.
+      ...(process.env.CLAUDE_CODE_FORK_SUBAGENT ? {} : { CLAUDE_CODE_FORK_SUBAGENT: '0' }),
       BETTER_CLAUDE: '1', BETTER_CLAUDE_MODEL: model.name, BETTER_CLAUDE_MODE: mode,
-      ...(minutes ? { BETTER_CLAUDE_DEADLINE: String(Date.now() + minutes * 60000) } : {}),
+      BETTER_CLAUDE_TIME: timeFile,
+      BETTER_CLAUDE_HANDOVER: base + '.handover.md',
     },
-    addPath: minutes ? path.join(SRC, 'bin') : null,
+    addPath: path.join(SRC, 'bin'),
     // Claude Code ranks CLAUDE_CODE_EFFORT_LEVEL above --effort, so an effort picked here
     // would be ignored while it is set. The launcher removes it for this session only.
     unsetEnv: effort ? ['CLAUDE_CODE_EFFORT_LEVEL'] : [],

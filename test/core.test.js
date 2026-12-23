@@ -14,9 +14,12 @@ const proj = path.join(dir, 'my project');
 fs.mkdirSync(proj);
 core.init(path.join(dir, 'data'));
 
-test('buildLaunch always bypasses permissions and appends the model profile', () => {
+test('buildLaunch starts in auto mode, or bypass when chosen, and appends the model profile', () => {
+  core.saveConfig({ permissions: 'bypass' });
+  assert.strictEqual(core.buildLaunch({ project: proj, model: 'opus' }).spec.args[2], '--dangerously-skip-permissions');
+  core.saveConfig({ permissions: 'auto' });
   const { spec } = core.buildLaunch({ project: proj, model: 'sonnet', effort: 'auto', mode: 'interactive', session: 'new' });
-  assert.deepStrictEqual(spec.args.slice(0, 3), ['--model', 'claude-sonnet-5-5', '--dangerously-skip-permissions']);
+  assert.deepStrictEqual(spec.args.slice(0, 4), ['--model', 'claude-sonnet-5-5', '--permission-mode', 'auto']);
   const i = spec.args.indexOf('--append-system-prompt-file');
   assert.ok(i > 0);
   assert.ok(fs.readFileSync(spec.args[i + 1], 'utf8').includes('run a real check'));
@@ -41,7 +44,8 @@ test('status line settings file points at statusline.js when enabled', () => {
   assert.strictEqual(s.statusLine.type, 'command');
   assert.ok(s.statusLine.command.includes('statusline.js'));
   core.saveConfig({ statusLine: false });
-  assert.ok(!core.buildLaunch({ project: proj, model: 'opus' }).spec.args.includes('--settings'));
+  const off = core.buildLaunch({ project: proj, model: 'opus' }).spec;
+  assert.ok(!JSON.parse(fs.readFileSync(off.args[off.args.indexOf('--settings') + 1], 'utf8')).statusLine);
 });
 
 test('createProject makes the folder, rejects bad names and existing non-empty folders', () => {
@@ -175,8 +179,11 @@ test('code mode is set per session, and never forced off for a resumed conversat
   assert.strictEqual(env({ codeMode: 'off', session: 'continue' }), undefined);
 });
 
-test('Better Claude contains no code that installs software', () => {
-  for (const f of ['assistant.js', 'cli.js', 'core.js', 'launcher.js', 'audit.js', 'statusline.js', 'research-hooks.js', 'brief.js', 'timeleft.js']) {
+test('Better Claude installs nothing but itself, and only in update.js', () => {
+  const updater = fs.readFileSync(path.join(__dirname, '..', 'src', 'update.js'), 'utf8');
+  assert.deepStrictEqual(updater.match(/npm install[^'\n]*/g).filter((l) => l.includes('-g --')), ['npm install -g --allow-git=all github:']);
+  assert.ok(updater.includes("const REPO = 'marxi826/better-claude';") && !/winget|uv tool|plugin install|marketplace add/i.test(updater));
+  for (const f of ['assistant.js', 'cli.js', 'core.js', 'launcher.js', 'audit.js', 'statusline.js', 'research-hooks.js', 'brief.js', 'timeleft.js', 'time-hooks.js']) {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8');
     assert.ok(!/winget|npm install|uv tool|plugin install|marketplace add|install\.ps1/i.test(src), f);
   }
@@ -213,8 +220,8 @@ test('research style: researcher and verifier agents, hooks for this session, re
   assert.strictEqual(spec.sources, 'the files and folders in this project and its git history');
   if (!spec.args.includes('--settings')) return; // no Node on PATH: no hooks, by design
   const hooks = JSON.parse(fs.readFileSync(argAfter(spec, '--settings'), 'utf8')).hooks;
-  assert.deepStrictEqual(Object.keys(hooks), ['PreCompact', 'SessionStart', 'Stop']);
-  assert.strictEqual(hooks.SessionStart[0].matcher, 'compact');
+  assert.deepStrictEqual(Object.keys(hooks), ['UserPromptSubmit', 'PostToolBatch', 'PreCompact', 'SessionStart', 'Stop']);
+  assert.deepStrictEqual(hooks.SessionStart.map((h) => h.matcher), ['compact', 'clear', 'compact']);
   const cmd = hooks.Stop[0].hooks[0].command;
   assert.ok(cmd.includes('research-hooks.js" stop "'));
   const launchFile = cmd.match(/stop "([^"]+)"/)[1];
@@ -223,7 +230,7 @@ test('research style: researcher and verifier agents, hooks for this session, re
   assert.ok(launch.since <= Date.now() && launch.stateDir);
   // With a person watching, a stop is theirs to answer: no Stop hook.
   const watched = core.buildLaunch({ project: p, model: 'opus', style: 'research', mode: 'interactive' }).spec;
-  assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(argAfter(watched, '--settings'), 'utf8')).hooks), ['PreCompact', 'SessionStart']);
+  assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(argAfter(watched, '--settings'), 'utf8')).hooks), ['UserPromptSubmit', 'PostToolBatch', 'PreCompact', 'SessionStart']);
 });
 
 test('research style: the sources the assistant wrote are used, and an empty list drops the explore block', () => {
@@ -236,15 +243,18 @@ test('research style: the sources the assistant wrote are used, and an empty lis
   assert.strictEqual(other.sources, undefined);
 });
 
-test('a deadline puts timeleft on the PATH of the session; without one nothing changes', () => {
+test('every session has timeleft on its PATH and a deadline that can change', () => {
   const { spec } = core.buildLaunch({ project: proj, model: 'opus', prompt: 'x', minutes: 45 });
-  const left = Number(spec.env.BETTER_CLAUDE_DEADLINE) - Date.now();
+  const left = JSON.parse(fs.readFileSync(spec.env.BETTER_CLAUDE_TIME, 'utf8')).end - Date.now();
   assert.ok(left > 44 * 60000 && left <= 45 * 60000);
   const env = sessionEnv(spec);
   const out = execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'timeleft'], { env, encoding: 'utf8' });
   assert.match(out, /^4[45] minutes left\.\s*$/);
   const none = core.buildLaunch({ project: proj, model: 'opus', prompt: 'x' }).spec;
-  assert.ok(!('BETTER_CLAUDE_DEADLINE' in none.env) && !none.addPath);
+  const late = (...a) => execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'timeleft', ...a], { env: sessionEnv(none), encoding: 'utf8' });
+  assert.match(late(), /no deadline/);
+  assert.match(late('30m'), /30 minutes left/);
+  assert.match(late(), /29 minutes left/);
 });
 
 test('the prepared prompt is remembered per project, for a follow-up', () => {

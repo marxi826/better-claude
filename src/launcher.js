@@ -21,7 +21,7 @@ function banner(spec) {
     ...(spec.minutes ? ['deadline ' + bold + formatMinutes(spec.minutes) + reset] : []),
     ...(spec.mapTokens ? ['project map'] : []),
     'profile ~' + spec.promptTokens + ' tokens',
-    fg('#ff6b80') + 'bypass permissions on' + reset,
+    spec.permissions === 'auto' ? 'auto mode' : fg('#ff6b80') + 'bypass permissions on' + reset,
   ];
   const notes = [];
   if (spec.session && spec.session !== 'new') {

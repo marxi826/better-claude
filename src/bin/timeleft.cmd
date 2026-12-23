@@ -1,1 +1,1 @@
-@node "%~dp0..\timeleft.js"
+@node "%~dp0..\timeleft.js" %*

@@ -1,2 +1,2 @@
 #!/bin/sh
-exec node "$(dirname "$0")/../timeleft.js"
+exec node "$(dirname "$0")/../timeleft.js" "$@"
