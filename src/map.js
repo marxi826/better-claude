@@ -235,13 +235,29 @@ function build({ claude, dataDir, dir, onProgress = () => {}, fresh = false, tim
     input += '\n\n<previous_map>\n' + JSON.stringify(map) + '\n</previous_map>\n\n<changed>\nEdited:\n' + all(old.changed.edited) + '\n\nNew:\n' + all(old.changed.added) + '\n\nGone:\n' + all(old.changed.removed)
       + '\n</changed>\n\nYou made the previous map earlier. Look only at what changed and at what it touches, keep what still holds word for word, correct the rest, and return the whole map.';
   }
-  // Safe mode and three reading tools: nothing the project brings along can run, and nothing can be written.
-  const args = ['-p', '--model', MODEL, '--effort', EFFORT, '--safe-mode', '--tools', 'Read,Glob,Grep', '--disallowedTools', ...DENY, '--no-session-persistence',
-    '--system-prompt-file', instructions, '--output-format', 'stream-json', '--verbose', '--json-schema', JSON.stringify(SCHEMA)];
-  const child = spawnClaude(claude, args, { cwd: dir, env: { ...process.env, CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0' }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const lock = lockFile(dataDir, dir);
   fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, since: Date.now() }));
   const unlock = () => { try { fs.unlinkSync(lock); } catch { /* gone already */ } };
+  let call;
+  try { call = readProject({ claude, dir, instructions, schema: SCHEMA, input, onProgress, timeout, failed: 'The map was not made: ' }); } catch (e) { unlock(); throw e; }
+  let cancelled = false;
+  const done = call.done.then((raw) => {
+    const map = readMap(raw, files);
+    if (!map.summary || !map.places.length) throw new Error('The map was not made: the answer named no files of this project');
+    fs.writeFileSync(target, JSON.stringify({ dir: path.resolve(dir), made: Date.now(), by: NAME, map, files: prints(files) }));
+    unlock();
+    return state(dataDir, dir);
+  }).catch((e) => { if (!cancelled) unlock(); throw e; });
+  return { done, cancel: () => { cancelled = true; unlock(); call.cancel(); } };
+}
+
+// Opus reads a project and answers in the form of the schema. Safe mode and three reading tools: nothing the project
+// brings along can run, and nothing can be written. instructions: a file with the system prompt. failed: how an error starts.
+// Returns { done, cancel }; "done" resolves to the answer, and never settles after a cancel.
+function readProject({ claude, dir, instructions, schema, input, onProgress = () => {}, timeout = TIMEOUT, failed = '' }) {
+  const args = ['-p', '--model', MODEL, '--effort', EFFORT, '--safe-mode', '--tools', 'Read,Glob,Grep', '--disallowedTools', ...DENY, '--no-session-persistence',
+    '--system-prompt-file', instructions, '--output-format', 'stream-json', '--verbose', '--json-schema', JSON.stringify(schema)];
+  const child = spawnClaude(claude, args, { cwd: dir, env: { ...process.env, CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0' }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let cancelled = false;
   const done = new Promise((resolve, reject) => {
     let rest = '', err = '', reply = null, read = 0;
@@ -260,25 +276,18 @@ function build({ claude, dataDir, dir, onProgress = () => {}, fresh = false, tim
     child.stdout.setEncoding('utf8').on('data', (d) => { const parts = (rest + d).split('\n'); rest = parts.pop(); parts.forEach(line); });
     child.stderr.setEncoding('utf8').on('data', (d) => { err += d; });
     child.stdin.on('error', () => { /* it exited early; "close" reports why */ });
-    child.on('error', (e) => { clearTimeout(timer); unlock(); reject(e); });
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => {
       clearTimeout(timer);
       if (cancelled) return;
-      unlock();
-      try {
-        line(rest);
-        const raw = reply && !reply.is_error && reply.structured_output;
-        const why = (reply && typeof reply.result === 'string' && reply.result.trim()) || err.trim().split('\n').pop() || (code === null ? 'it took too long' : 'exit code ' + code);
-        if (!raw) throw new Error('The map was not made: ' + why.slice(0, 200));
-        const map = readMap(raw, files);
-        if (!map.summary || !map.places.length) throw new Error('The map was not made: the answer named no files of this project');
-        fs.writeFileSync(target, JSON.stringify({ dir: path.resolve(dir), made: Date.now(), by: NAME, map, files: prints(files) }));
-        resolve(state(dataDir, dir));
-      } catch (e) { reject(e); }
+      line(rest);
+      const raw = reply && !reply.is_error && reply.structured_output;
+      const why = (reply && typeof reply.result === 'string' && reply.result.trim()) || err.trim().split('\n').pop() || (code === null ? 'it took too long' : 'exit code ' + code);
+      if (raw) resolve(raw); else reject(new Error(failed + why.slice(0, 200)));
     });
   });
   child.stdin.end(input);
-  return { done, cancel: () => { cancelled = true; unlock(); child.kill(); } };
+  return { done, cancel: () => { cancelled = true; child.kill(); } };
 }
 
-module.exports = { DENY, MODEL, NAME, EFFORT, isBig, SCHEMA, INSTRUCTIONS, LIMITS, listFiles, listing, readMap, toPrompt, toFacts, compare, state, build, kb };
+module.exports = { DENY, MODEL, NAME, EFFORT, BINARY, isBig, isProject, readProject, clean, SCHEMA, INSTRUCTIONS, LIMITS, listFiles, listing, readMap, toPrompt, toFacts, compare, state, build, kb };

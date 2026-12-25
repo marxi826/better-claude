@@ -9,6 +9,8 @@
 //   bcc . -t "fix login"    Opus asks what it needs, writes the prompt and tunes the profile; you approve it
 //   bcc . -a                automatic: say what you want, Opus picks the model too
 //   bcc . -c -t "..."       writes a follow-up for the last conversation
+//   bcc . --agents "review fable xhigh, subagents low"   the subagents, for this session
+//   bcc check .             runs the checks of this project
 //   bcc audit               Anthropic's prompt audit for this folder
 //   bcc --help              all options
 const fs = require('fs');
@@ -21,6 +23,7 @@ const audit = require('./audit');
 const updater = require('./update');
 const B = require('./brief');
 const { kb } = require('./map');
+const { rank } = require('./projects');
 
 // ---------------------------------------------------------------- styling
 const E = '\x1b[';
@@ -136,7 +139,7 @@ const SESSION_LABEL = { new: 'new conversation', continue: 'continue last', resu
 const STYLE_VALUES = Object.keys(P.STYLES);
 const CODE_VALUES = ['auto', 'on', 'off'];
 // "prompt": the first message, optional. "auto": let the assistant pick everything instead.
-const LAUNCH_ROWS = ['project', 'map', 'session', 'model', 'effort', 'mode', 'style', 'codemode', 'profile', 'prompt', 'launch', 'auto'];
+const LAUNCH_ROWS = ['project', 'map', 'checks', 'session', 'model', 'effort', 'agents', 'mode', 'style', 'codemode', 'profile', 'prompt', 'launch', 'auto'];
 const GROUP_STARTS = new Set(['model', 'prompt']); // a blank line above, when there is room
 const REVIEW_ROWS = ['start', 'time', 'review', 'adjust', 'words'];
 const DECIDE = 'Decide for me';
@@ -147,8 +150,10 @@ const COMMANDS = [
   { name: 'followup', desc: 'Opus writes the next message for the last conversation here' },
   { name: 'time', args: 'none | 30m | 2h', desc: 'Set the deadline of the prepared prompt' },
   { name: 'map', args: 'new | auto | off', desc: 'What is where in this project; every new session gets it' },
+  { name: 'check', args: 'new | auto | off', desc: 'Tests and builds that run by themselves when Claude changed files' },
   { name: 'model', args: 'fable | opus | sonnet | haiku', desc: 'Choose the model' },
   { name: 'effort', args: 'auto | low | medium | high | xhigh | max', desc: 'Set the effort level' },
+  { name: 'agents', args: 'review fable xhigh, subagents low | standard', desc: 'Model and effort of the reviewer and the other subagents' },
   { name: 'mode', args: 'interactive | autonomous', desc: 'Switch the prompt mode' },
   { name: 'style', args: 'normal | exact | team | research', desc: 'Normal, exact task, Fable plans and Opus codes, or research' },
   { name: 'code', args: 'auto | on | off', desc: 'Code Mode (experimental) for this session' },
@@ -157,7 +162,7 @@ const COMMANDS = [
   { name: 'project', desc: 'Choose another project' },
   { name: 'new', args: 'name', desc: 'Create a new project' },
   { name: 'open', args: 'path', desc: 'Open a folder by path' },
-  { name: 'permissions', args: 'auto | bypass | secrets on | secrets off', desc: 'What Claude may do without asking' },
+  { name: 'permissions', args: 'auto | bypass | secrets on/off | work on/off', desc: 'What Claude may do without asking' },
   { name: 'statusline', desc: 'Turn the context status line on or off' },
   { name: 'graph', desc: 'Code graph of a large project (graphify, local)' },
   { name: 'audit', desc: 'Run Anthropic\'s prompt audit on your instructions' },
@@ -179,8 +184,9 @@ function createState({ config, env = {}, userEffort = {}, projects = [], cwd = p
     screen: 'project',
     back: [],
     input: '',
-    sel: { project: 0, model: 0, launch: 0, profile: 0, quiz: 0, review: 0, slash: 0 },
+    sel: { project: 0, model: 0, launch: 0, checks: 0, agents: 0, profile: 0, quiz: 0, review: 0, slash: 0 },
     mapJob: null, // Claude is reading the project: { dir, started, read, files, cancel }
+    checkJob: null, // the checks are looked for or run: { kind: 'find' | 'run', dir, started, read, note, cancel }
     waiting: false, // the session starts when the map is ready
     skipMap: false, // the map failed: start without it
     update: null, // a newer Better Claude: see checkUpdate()
@@ -203,6 +209,7 @@ function createState({ config, env = {}, userEffort = {}, projects = [], cwd = p
     pasting: false,
     session: 'new',
     effort: { ...(config.effort || {}) },
+    agents: { ...(config.agents || {}) }, // subagents that differ from the standard, see P.AGENTS
     newGit: config.gitInit !== false,
     shortcuts: false,
     message: null,
@@ -218,6 +225,7 @@ const effortText = (S) => (effortOf(S) === 'auto' ? 'auto (' + effortNow(S) + ')
 const ownOverrides = (S, key = S.model) => (S.cfg.overrides || {})[key] || {};
 const overridesOf = (S) => (S.plan ? S.plan.overrides : ownOverrides(S));
 const styleOf = (S) => P.styleFor(S.model, S.style);
+const styleShown = (S, style = S.style) => P.styleText(P.styleFor(S.model, style), S.agents);
 const enabledBlocks = (S) => P.modulesFor(S.model).filter((x) => P.isEnabled(x, S.model, S.mode, overridesOf(S), styleOf(S)));
 const codeModeText = (S) => (S.codeMode === 'auto' ? 'auto (' + (S.userCodeMode === 'on' ? 'on' : 'off') + ')' : S.codeMode);
 const ownPrompt = (S) => (S.plan.ownWords ? S.request : S.plan.prompt);
@@ -229,7 +237,7 @@ function composed(S) {
   return P.composePrompt({
     modelKey: S.model, mode: S.mode, style: S.style, overrides: overridesOf(S),
     custom: (S.cfg.custom || {})[S.model] || '', globalCustom: S.cfg.globalCustom || '',
-    sources: S.plan ? S.plan.sources : undefined,
+    sources: S.plan ? S.plan.sources : undefined, agents: S.agents,
   });
 }
 function save(S, patch) {
@@ -283,6 +291,7 @@ function selectProject(S, p) {
   dropPlan(S); // a prepared prompt belongs to the project it was written for
   S.quiz = null;
   if (S.mapJob && S.mapJob.dir !== ctx.path) { S.mapJob.cancel(); S.mapJob = null; }
+  if (S.checkJob && S.checkJob.dir !== ctx.path) stopChecks(S);
   S.skipMap = false;
   S.waiting = false;
   S.project = ctx.path;
@@ -297,6 +306,7 @@ function selectProject(S, p) {
   go(S, known && known.model ? 'launch' : 'model');
   focusLaunch(S);
   if (needsMap(S)) startMap(S); // a big project opened for the first time: Opus reads it while you choose
+  else if (needsChecks(S)) findChecks(S);
   return true;
 }
 
@@ -445,19 +455,35 @@ function currentPlan(S) {
 }
 
 // ---------------------------------------------------------------- lists
+// Several words that are no project's name are a request: "fix the export in photoframe".
+function taskText(S) {
+  const text = S.input.trim();
+  if (S.screen !== 'project' || text.startsWith('/') || !/\S\s+\S/.test(text) || /[\\/]/.test(text.split(/\s/)[0])) return '';
+  const q = text.toLowerCase();
+  return S.projects.some((p) => p.exists && (p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q))) ? '' : text;
+}
+
 function projectItems(S) {
   const q = S.input.startsWith('/') ? '' : S.input.trim().toLowerCase();
+  const inHome = norm(S.cwd) === norm(HOME);
+  const task = taskText(S);
   const match = (p) => !q || p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q);
   const items = [];
   const cwdName = path.basename(S.cwd) || S.cwd;
   if (!q || cwdName.toLowerCase().includes(q) || S.cwd.toLowerCase().includes(q) || 'this folder'.includes(q)) {
     const known = S.projects.find((x) => norm(x.path) === norm(S.cwd));
-    items.push({ kind: 'cwd', path: S.cwd, name: 'This folder', sub: cwdName, model: known && known.model, when: known && Math.max(known.lastOpened || 0, known.lastActive || 0) });
+    items.push({ kind: 'cwd', path: S.cwd, name: inHome ? 'Home folder' : 'This folder', sub: inHome ? 'no project' : cwdName, model: known && known.model, when: known && Math.max(known.lastOpened || 0, known.lastActive || 0) });
   }
-  for (const p of S.projects) {
-    if (norm(p.path) === norm(S.cwd) || !p.exists || !match(p)) continue;
-    items.push({ kind: 'project', path: p.path, name: p.name, model: p.model, pinned: p.pinned, when: Math.max(p.lastOpened || 0, p.lastActive || 0) });
+  const usable = S.projects.filter((p) => norm(p.path) !== norm(S.cwd) && p.exists);
+  // A whole request instead of a name: the projects it can be about come first, then the others.
+  const meant = task ? rank(task, usable) : [];
+  for (const p of task ? [...meant, ...usable.filter((x) => !meant.includes(x))] : usable) {
+    if (!task && !match(p)) continue;
+    items.push({ kind: 'project', path: p.path, name: p.name, model: p.model, pinned: p.pinned, meant: meant.includes(p), when: Math.max(p.lastOpened || 0, p.lastActive || 0) });
   }
+  if (task && !items.some((i) => i.kind === 'cwd')) items.splice(meant.length, 0, { kind: 'cwd', path: S.cwd, name: inHome ? 'Home folder' : 'This folder', sub: inHome ? 'no project' : cwdName });
+  // Work belongs in a project: only there it has its map, its checks and its CLAUDE.md. So at home the projects come first.
+  if (!task && inHome && items.length > 1 && items[0].kind === 'cwd') items.splice(8, 0, items.shift()); // always in sight, as number 9
   items.push({ kind: 'new', name: 'New project…' });
   items.push({ kind: 'open', name: 'Open a folder by path…' });
   return items;
@@ -497,11 +523,18 @@ function changeValue(S, row, dir) {
     keep(S, { codeMode: S.codeMode });
   } else if (row === 'map') {
     save(S, { map: S.cfg.map === 'off' ? 'auto' : 'off' });
+  } else if (row === 'checks') {
+    save(S, { checks: S.cfg.checks === 'off' ? 'auto' : 'off' });
   } else if (row === 'session') {
     const allowed = S.ctx && S.ctx.sessions ? SESSION_VALUES : ['new'];
     if (!setSession(S, cycle(allowed, S.session, dir))) return;
     if (allowed.length === 1) say(S, 'This folder has no Claude Code conversations to resume yet.');
   }
+}
+
+function setAgents(S, agents) {
+  S.agents = agents;
+  keep(S, { agents });
 }
 
 // Deadline and review belong to the prepared prompt.
@@ -532,7 +565,7 @@ function launch(S) {
 function launchNow(S) {
   S.waiting = false;
   S.actions.launch({
-    project: S.project, model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), codeMode: S.codeMode, session: S.session,
+    project: S.project, model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), codeMode: S.codeMode, session: S.session, agents: S.agents,
     ...(S.plan ? { prompt: promptOf(S), overrides: S.plan.overrides, ...(S.plan.minutes ? { minutes: S.plan.minutes } : {}) } : {}),
     ...(S.plan && typeof S.plan.sources === 'string' ? { sources: S.plan.sources } : {}),
     ...(S.plan && S.plan.auto ? { auto: true } : {}),
@@ -576,6 +609,7 @@ function startMap(S, fresh = false) {
       S.mapJob = null;
       S.skipMap = false;
       if (S.ctx) S.ctx.map = state;
+      if (needsChecks(S)) findChecks(S); // after the map, because it knows the commands already
       if (S.waiting) launchNow(S);
       else say(S, 'The map is ready. /map shows it.', 'ok');
       redraw(S);
@@ -583,6 +617,48 @@ function startMap(S, fresh = false) {
   } catch (e) { failed(e); return e.message; }
   return null;
 }
+
+// ---------------------------------------------------------------- project checks
+const checksOf = (S) => (S.ctx && S.ctx.checks) || { status: 'big', checks: [] };
+const needsChecks = (S) => S.cfg.checks !== 'off' && !S.checkJob && checksOf(S).status === 'none' && mapOf(S).files > 2;
+
+function stopChecks(S) {
+  if (S.checkJob) S.checkJob.cancel();
+  S.checkJob = null;
+}
+
+// One job at a time: looking for the checks, or running them.
+function checkJob(S, kind, begin, ready) {
+  if (S.checkJob) return;
+  const job = { kind, dir: S.project, started: Date.now(), read: 0, note: '', cancel: () => {} };
+  const failed = (e) => { if (S.checkJob !== job) return; S.checkJob = null; say(S, e.message, 'err'); redraw(S); };
+  S.checkJob = job;
+  try {
+    const call = begin(job);
+    job.cancel = call.cancel;
+    call.done.then((state) => {
+      if (S.checkJob !== job) return;
+      S.checkJob = null;
+      if (S.ctx) S.ctx.checks = state;
+      S.sel.checks = 0;
+      ready(state);
+      redraw(S);
+    }).catch(failed);
+  } catch (e) { failed(e); }
+}
+const findChecks = (S) => checkJob(S, 'find', (job) => S.actions.findChecks(S.project, ({ read, file }) => { job.read = read; job.note = file; redraw(S); }), (state) => {
+  if (S.screen !== 'checks') say(S, state.checks.length ? 'Opus found ' + state.checks.length + ' check' + (state.checks.length === 1 ? '' : 's') + ' for this project. /check shows them and turns them on.' : 'Opus found no checks for this project. /check says why.', 'ok');
+});
+// The first run turns them on.
+const runChecks = (S) => {
+  const first = checksOf(S).status === 'found';
+  return checkJob(S, 'run', (job) => S.actions.runChecks(S.project, ({ at, of, name }) => { job.note = name + ' (' + at + ' of ' + of + ')'; redraw(S); }, first), (state) => {
+    const on = state.checks.filter((c) => c.on);
+    const bad = on.filter((c) => !c.ok);
+    if (first) say(S, on.length ? on.length + ' check' + (on.length === 1 ? ' is' : 's are') + ' on. ' + (on.length === 1 ? 'It runs' : 'They run') + ' when Claude changed files and wants to stop.' : 'None passed, so none is on. Space turns one on anyway.', on.length ? 'ok' : 'err');
+    else say(S, bad.length ? 'Failed: ' + bad.map((c) => c.name).join(', ') : 'All passed.', bad.length ? 'err' : 'ok');
+  });
+};
 
 const redraw = (S) => { if (S.actions.redraw) S.actions.redraw(); };
 
@@ -659,6 +735,14 @@ function runSlash(S, picked) {
       if (rest === 'new') { const err = startMap(S, true); if (err) return undefined; }
       return S.screen === 'map' ? undefined : go(S, 'map');
     }
+    case 'check': {
+      if (rest === 'auto' || rest === 'off') { if (rest === 'off') stopChecks(S); save(S, { checks: rest }); return say(S, rest === 'off' ? 'Project checks off: nothing runs by itself.' : 'Project checks on: they run when Claude changed files and wants to stop.', 'ok'); }
+      if (rest && rest !== 'new') return say(S, 'Write /check, /check new, /check auto or /check off.', 'err');
+      if (!S.project) return say(S, 'Choose a project first.', 'err');
+      if (S.screen !== 'checks') go(S, 'checks');
+      if (rest === 'new' && checksOf(S).status !== 'big') { stopChecks(S); findChecks(S); }
+      return undefined;
+    }
     case 'model': {
       if (rest) { const k = resolveModel(rest); if (!k) return say(S, 'Unknown model: ' + rest, 'err'); setModel(S, k); return say(S, 'Model: ' + model(k).name, 'ok'); }
       if (!S.project) return say(S, 'Choose a project first.', 'err');
@@ -671,6 +755,11 @@ function runSlash(S, picked) {
       keep(S, { effort: S.effort });
       return say(S, 'Effort for ' + model(S.model).name + ': ' + rest, 'ok');
     }
+    case 'agents': {
+      if (!rest) return S.screen === 'agents' ? undefined : go(S, 'agents');
+      try { setAgents(S, P.parseAgents(rest, S.agents)); } catch (e) { return say(S, e.message, 'err'); }
+      return say(S, 'Subagents: ' + (agentsLine(S, P.AGENTS) || 'all standard'), 'ok');
+    }
     case 'mode': {
       if (rest && !MODE_VALUES.includes(rest)) return say(S, 'Mode must be interactive or autonomous.', 'err');
       if (rest) { S.mode = rest; keep(S, { mode: rest }); } else changeValue(S, 'mode', 1);
@@ -679,7 +768,7 @@ function runSlash(S, picked) {
     case 'style': {
       if (rest && !STYLE_VALUES.includes(rest)) return say(S, 'Style must be one of: ' + STYLE_VALUES.join(', '), 'err');
       setStyle(S, rest || cycle(STYLE_VALUES, styleOf(S), 1));
-      return say(S, 'Style: ' + P.STYLES[styleOf(S)].label + '. ' + P.STYLES[styleOf(S)].hint, 'ok');
+      return say(S, 'Style: ' + styleShown(S).label + '. ' + styleShown(S).hint, 'ok');
     }
     case 'code': {
       if (rest && !CODE_VALUES.includes(rest)) return say(S, 'Code mode must be auto, on or off.', 'err');
@@ -713,11 +802,12 @@ function runSlash(S, picked) {
     case 'new': go(S, 'new'); if (rest) S.input = rest; return undefined;
     case 'open': go(S, 'open'); if (rest) S.input = rest; return undefined;
     case 'permissions': {
-      const now = () => (S.cfg.permissions === 'bypass' ? 'bypass: nothing is checked' : 'auto: dangerous actions are blocked') + ' \u00b7 .env files and keys ' + (S.cfg.protectSecrets === false ? 'can be read' : 'are blocked');
+      const now = () => (S.cfg.permissions === 'bypass' ? 'bypass: nothing is checked' : 'auto: dangerous actions are blocked') + ' \u00b7 .env files and keys ' + (S.cfg.protectSecrets === false ? 'can be read' : 'are blocked') + ' \u00b7 git commands that lose work ' + (S.cfg.protectWork === false ? 'can run' : 'are blocked');
       const want = rest.toLowerCase().replace(/\s+/g, ' ');
       if (want === 'auto' || want === 'bypass') save(S, { permissions: want });
       else if (want === 'secrets on' || want === 'secrets off') save(S, { protectSecrets: want === 'secrets on' });
-      else if (want) return say(S, 'Write /permissions auto, bypass, secrets on or secrets off.', 'err');
+      else if (want === 'work on' || want === 'work off') save(S, { protectWork: want === 'work on' });
+      else if (want) return say(S, 'Write /permissions auto, bypass, secrets on, secrets off, work on or work off.', 'err');
       return say(S, 'Permissions: ' + now(), 'ok');
     }
     case 'statusline': save(S, { statusLine: !S.cfg.statusLine }); return say(S, 'Context status line ' + (S.cfg.statusLine ? 'on' : 'off'), 'ok');
@@ -823,8 +913,13 @@ function activateProjectItem(S, item) {
   if (!item) return;
   if (item.kind === 'new') return go(S, 'new');
   if (item.kind === 'open') return go(S, 'open');
+  const task = taskText(S);
   S.input = '';
-  selectProject(S, item.path);
+  if (!selectProject(S, item.path) || !task) return;
+  S.screen = 'launch'; // what was typed is the request; the model can still be changed
+  focusLaunch(S);
+  openAsk(S, false);
+  S.input = task;
 }
 
 const KEYS = {
@@ -834,6 +929,19 @@ const KEYS = {
     if (key.name !== 'return' || S.mapJob) return;
     if (mapOf(S).status === 'fresh') say(S, 'No file has changed since this map was made. /map new makes a new one.');
     else startMap(S);
+  },
+  checks(S, str, key) {
+    const state = checksOf(S);
+    if (moveSel(S, state.checks, key.name) || S.checkJob) return;
+    if (key.name === 'space' || str === ' ') {
+      if (state.status === 'found') return say(S, 'Enter runs them once first, and turns on the ones that pass.');
+      if (state.checks[S.sel.checks]) S.ctx.checks = S.actions.toggleCheck(S.project, S.sel.checks);
+      return;
+    }
+    if (key.name !== 'return' || state.status === 'big') return;
+    if (state.status === 'none' || state.status === 'empty') return findChecks(S);
+    if (state.status === 'off') return say(S, 'All are off. Space turns one on.');
+    return runChecks(S);
   },
   mapping(S, str, key) {
     if (key.name === 'return') launchNow(S);
@@ -869,7 +977,9 @@ const KEYS = {
       }
       if (row === 'auto') return openAsk(S, true);
       if (row === 'map') { S.mapScroll = 0; return go(S, 'map'); }
+      if (row === 'checks') return go(S, 'checks');
       if (row === 'model') return go(S, 'model');
+      if (row === 'agents') return go(S, 'agents');
       if (row === 'profile') return go(S, 'profile');
       if (row === 'launch') return launch(S);
       return changeValue(S, row, 1);
@@ -907,6 +1017,16 @@ const KEYS = {
       return focusLaunch(S);
     }
     if (printable(str, key)) S.input += str;
+  },
+  agents(S, str, key) {
+    const keys = Object.keys(P.AGENTS);
+    if (moveSel(S, keys, key.name)) return;
+    const pick = keys[S.sel.agents];
+    const set = (patch) => setAgents(S, P.setAgent(S.agents, pick, patch));
+    if (/^[1-4]$/.test(str || '')) return set({ model: P.MODELS[Number(str) - 1].key });
+    if (key.name === 'left' || key.name === 'right') return set({ effort: cycle(P.EFFORTS, P.agentSetup(S.agents)[pick].effort, key.name === 'left' ? -1 : 1) });
+    if (str === '0') return set({ model: undefined, effort: undefined });
+    if (key.name === 'return') goBack(S);
   },
   profile(S, str, key) {
     const items = profileItems(S);
@@ -966,7 +1086,7 @@ function bodyProject(S, height) {
   const W = S.width - 1;
   const items = projectItems(S);
   if (S.sel.project >= items.length) S.sel.project = Math.max(0, items.length - 1);
-  const out = [' ' + bold('Choose a project') + C.gray('   type to search · ↑↓ to move · enter to select'), ''];
+  const out = [' ' + bold(taskText(S) ? 'Where is this?' : 'Choose a project') + C.gray(taskText(S) ? '   ' + (items[0].meant ? 'this looks like ' + items[0].name + ' · ' : '') + 'enter opens it with your request' : '   type a name, or what you want to do · ↑↓ to move · enter to select'), ''];
   const win = windowed(items.length, S.sel.project, height - out.length);
   const nameW = Math.min(30, Math.max(16, Math.floor(W * 0.24)));
   const metaW = 22;
@@ -1089,10 +1209,10 @@ function bodyReview(S, height) {
   const out = [' ' + bold('Ready to start') + C.gray('   enter start \u00b7 type what to change \u00b7 esc back'), ''];
   // With your own model, a style or mode that the assistant changed says what yours is.
   const yours = (now, own) => (S.plan.auto || now === own ? '' : C.gray(' \u00b7 for this task, yours is ') + own);
-  const label = (style) => P.STYLES[P.styleFor(S.model, style)].label;
+  const label = (style) => styleShown(S, style).label;
   out.push(line('Model', dot(m) + ' ' + m.name + C.gray(' \u00b7 effort ') + effortOf(S) + (S.plan.before.effort ? yours(effortOf(S), S.plan.before.effort[S.model] || 'auto') : '') + (S.session === 'new' && S.cfg.map !== 'off' && mapOf(S).map ? C.gray(' \u00b7 with the project map') : '')));
   if (S.plan.followup) out.push(line('Session', 'continues the last conversation' + C.gray(' \u00b7 it keeps the profile it started with')));
-  else out.push(line('Style', label(S.style) + (yours(label(S.style), label(S.plan.before.style)) || C.gray(' \u00b7 ' + P.STYLES[styleOf(S)].hint))));
+  else out.push(line('Style', label(S.style) + (yours(label(S.style), label(S.plan.before.style)) || C.gray(' \u00b7 ' + styleShown(S).hint))));
   out.push(line('Mode', S.mode + yours(S.mode, S.plan.before.mode) + C.gray(' \u00b7 code mode ') + codeModeText(S)
     + (promptOf(S).startsWith('/goal ') ? C.gray(' \u00b7 until done (/goal)') : '')));
   const standard = (b) => P.defaultOn(b, S.model, S.mode, styleOf(S));
@@ -1112,7 +1232,7 @@ function bodyReview(S, height) {
   const labels = {
     start: 'Start Claude Code',
     time: (on) => value(on, S.plan.minutes ? B.formatMinutes(S.plan.minutes) : 'none', S.plan.minutes ? 'Claude can check it with timeleft' : '\u2190\u2192 or /time 45m'),
-    review: (on) => value(on, review.label, review.hint),
+    review: (on) => value(on, review.label, review.hint + (S.plan.review === 'none' ? '' : ' \u00b7 ' + P.agentText(P.agentSetup(S.agents).reviewer))),
     adjust: 'Change the setup yourself',
     words: S.plan.ownWords ? 'Use the prompt Opus wrote' : 'Use my own words as the prompt',
   };
@@ -1156,15 +1276,18 @@ function bodyLaunch(S, height = 30) {
   const focus = launchRows(S)[S.sel.launch];
   const val = (row, text) => (focus === row ? C.suggestion('‹ ' + text + ' ›') : text);
   const [mapNow, mapHint] = mapText(S);
+  const [checksNow, checksHint] = checksText(S);
   const rows = {
     prompt: S.plan ? [(focus === 'prompt' ? C.suggestion : (s) => s)(promptOf(S).replace(/\s+/g, ' ')), C.gray('enter to review')]
       : [(focus === 'prompt' ? C.suggestion : C.gray)('none'), C.gray(isFollowup(S) ? 'enter: Opus writes a specific follow-up' : 'optional \u00b7 enter: Opus asks, then writes it and tunes the profile')],
     project: [bold(ctx.name || ''), C.gray(shortPath(S.project) + (ctx.branch ? '  (' + ctx.branch + ')' : '') + (ctx.sessions ? '  · ' + ctx.sessions + ' conversation' + (ctx.sessions === 1 ? '' : 's') : ''))],
     model: [dot(m) + ' ' + (focus === 'model' ? C.suggestion(m.name) : m.name), C.gray(m.id + '  · 1-4 to switch')],
     map: [val('map', mapNow), C.gray(mapHint)],
+    checks: [val('checks', checksNow), C.gray(checksHint)],
     effort: [pad(val('effort', effortText(S)), 17) + meter(effortNow(S), accent), C.gray(P.suggestedEffort(S.model, S.mode, styleOf(S)) + ' is suggested' + (eff === 'auto' ? ' \u00b7 auto keeps your Claude Code setting' : ''))],
+    agents: [(focus === 'agents' ? C.suggestion : (s) => s)(agentsLine(S) ? 'your own setup' : 'standard'), C.gray(agentsLine(S) || 'reviewer ' + P.agentText(P.AGENTS.reviewer) + ' \u00b7 enter to change')],
     mode: [val('mode', S.mode), C.gray(P.MODES[S.mode].hint)],
-    style: [val('style', P.STYLES[styleOf(S)].label), C.gray(P.STYLES[styleOf(S)].hint)],
+    style: [val('style', styleShown(S).label), C.gray(styleShown(S).hint)],
     codemode: [val('codemode', codeModeText(S)), C.gray(codeModeHint(S))],
     session: [val('session', SESSION_LABEL[S.session]), C.gray(S.session === 'new' ? 'starts with ' + (S.cfg.map !== 'off' && ['none', 'fresh', 'changed', 'old'].includes(mapOf(S).status) ? 'the map and ' : '') + 'the profile below' : 'keeps the prompt it started with')],
     profile: [(focus === 'profile' ? C.suggestion : (s) => s)(blocks + ' blocks · ~' + tok(P.estimateTokens(prompt)) + ' tokens'), C.gray('enter to view and edit')],
@@ -1188,7 +1311,7 @@ function bodyLaunch(S, height = 30) {
     out.push('  ' + C.gray(pad('Codebase', 10)) + C.gray(st.files.toLocaleString('en-US') + (st.truncated ? '+' : '') + ' source files \u00b7 ') +
       C.gray('code graph from ' + rel(ctx.graph.builtAt) + (S.env.graphify ? ', /graph refreshes it' : '')));
   }
-  const warns = P.compatWarnings({ claudeVersion: S.env.claudeVersion, modelKey: S.model, codeMode: S.codeMode === 'auto' ? (S.userCodeMode === 'on' ? 'on' : 'off') : S.codeMode });
+  const warns = P.compatWarnings({ claudeVersion: S.env.claudeVersion, modelKey: S.model, codeMode: S.codeMode === 'auto' ? (S.userCodeMode === 'on' ? 'on' : 'off') : S.codeMode, style: S.style, agents: S.agents });
   for (const w of warns) out.push('  ' + C.warn('! ' + w));
   out.push('');
   const on = focus === 'launch';
@@ -1216,6 +1339,82 @@ function mapText(S) {
     small: ['not needed', 'a small project \u00b7 made by itself when it grows'],
     big: ['not here', 'this is not one project \u00b7 choose one in the Project row'],
   }[m.status];
+}
+
+// The checks row of the launch screen.
+function checksText(S) {
+  const s = checksOf(S), n = s.checks.length, on = s.checks.filter((c) => c.on);
+  if (S.checkJob) return S.checkJob.kind === 'find' ? ['looking\u2026', 'Opus looks for tests and builds \u00b7 enter to look'] : ['running\u2026', S.checkJob.note];
+  if (S.cfg.checks === 'off') return ['off', 'nothing runs by itself when Claude is done'];
+  const bad = on.filter((c) => c.ok === false);
+  return {
+    none: ['none yet', 'enter: Opus looks for the tests and builds here'],
+    empty: ['none', 'nothing here can be checked by a command \u00b7 enter to see'],
+    found: [n + ' found', 'enter to see them and turn them on'],
+    on: [on.length + ' on' + (bad.length ? ', ' + bad.length + ' failed' : ''), 'run by themselves when Claude changed files'],
+    off: ['all off', 'enter to choose'],
+    big: ['not here', 'this is not one project'],
+  }[s.status];
+}
+
+// The subagents that differ from the standard, as one line. among: by default the ones this session can use.
+function agentsLine(S, among) {
+  const setup = P.agentSetup(S.agents);
+  return (among ? Object.keys(among) : P.agentsIn(S.model, styleOf(S))).filter((k) => setup[k].changed).map((k) => P.AGENTS[k].label.toLowerCase() + ' ' + P.agentText(setup[k])).join(' \u00b7 ');
+}
+
+function bodyAgents(S) {
+  const W = S.width - 1;
+  const setup = P.agentSetup(S.agents), here = P.agentsIn(S.model, styleOf(S));
+  const keys = Object.keys(P.AGENTS);
+  const lead = P.otherModel({ other: { model: 'lead' } }, S.model) || S.model;
+  const out = [' ' + bold('Subagents') + C.gray('   \u2191\u2193 move \u00b7 1-4 model \u00b7 \u2190\u2192 effort \u00b7 0 standard \u00b7 enter done'),
+    C.gray(' The helpers that Claude starts. The main model stays as it is. Saved for all projects.'), ''];
+  keys.forEach((k, i) => {
+    const on = i === S.sel.agents, a = setup[k], std = P.AGENTS[k];
+    const m = model(a.model === 'lead' ? lead : a.model);
+    const note = a.changed ? C.claude('changed') + C.gray(', standard is ' + (std.model === 'lead' ? 'the main model ' : '') + P.agentText(std))
+      : here.includes(k) ? C.gray('standard' + (a.model === 'lead' ? (S.model === 'fable' ? ' under Fable' : ', like the main model') : '')) : C.faint('not in this session');
+    const text = pointer(on) + fit(on ? C.suggestion(std.label) : std.label, 12) + dot(m) + ' ' + fit(m.name, 12) + fit(on ? C.suggestion('\u2039 ' + a.effort + ' \u203a') : '  ' + a.effort, 12) + meter(a.effort, hexFg(m.accent)) + '   ' + note;
+    out.push(on ? lit(text, W) : text);
+  });
+  out.push('');
+  const pick = keys[S.sel.agents];
+  wrap(P.AGENTS[pick].hint, W - 4).forEach((l) => out.push('  ' + C.gray(l)));
+  if (!here.includes(pick)) out.push('  ' + C.gray('Not in the session you have set up now: ' + model(S.model).name + ', ' + styleShown(S).label + '.'));
+  out.push('', C.gray('  Models: ' + P.MODELS.map((m, i) => (i + 1) + ' ' + m.name).join(' \u00b7 ')), C.gray('  In one line: /agents review fable xhigh, subagents low'));
+  return out;
+}
+
+function bodyChecks(S, height) {
+  const W = S.width - 1;
+  const s = checksOf(S), job = S.checkJob;
+  const title = ' ' + bold('Project checks') + C.gray('   ' + (S.ctx ? S.ctx.name : '') + ' \u00b7 esc back');
+  const working = job && ' ' + C.claude(SPIN[Math.floor((Date.now() - job.started) / 250) % SPIN.length]) + ' ' + bold(job.kind === 'find' ? 'Opus is looking for the checks' : 'Running') + C.gray('   ' + Math.floor((Date.now() - job.started) / 1000) + ' s \u00b7 ' + (job.kind === 'find' ? job.read + ' files read \u00b7 ' : '') + job.note);
+  const para = (t, color = C.gray) => wrap(t, W - 3).map((l) => ' ' + color(l));
+  if (!s.checks.length) {
+    const why = { big: 'This is a drive or your home folder. Open a project folder instead.', empty: 'Opus found no command here that shows whether the project works.' + (s.missing ? ' ' + s.missing : '') }[s.status]
+      || 'Opus reads the project once and finds the commands that show whether it still works: tests, build, type check. You see them before anything runs. After that they run by themselves when Claude changed files and wants to stop, and Claude goes on when one fails.';
+    return [title, '', ...para(why), '', working || (s.status === 'big' ? '' : ' ' + C.claude('enter') + C.gray(s.status === 'empty' ? '  look again' : '  look for them now'))];
+  }
+  const out = [title, ...(s.status === 'found' ? para('These commands will run on your computer without asking. Look at them first. Enter runs each one once and turns on the ones that pass.', C.warn) : para('When Claude changed files and wants to stop, these run. If one fails, Claude gets its output and goes on, three times at most.')), ''];
+  const nameW = Math.min(18, Math.max(...s.checks.map((c) => vlen(c.name))));
+  s.checks.forEach((c, i) => {
+    const on = i === S.sel.checks;
+    const last = c.ms === undefined ? 'not run yet' : (c.ok ? C.ok('\u2713 ') : C.err(c.late ? '\u00d7 too slow ' : '\u00d7 ')) + C.gray((c.ms / 1000).toFixed(1) + ' s');
+    const box2 = s.status === 'found' ? '' : c.on ? C.ok('[\u2713] ') : C.gray('[ ] ');
+    const text = pointer(on) + box2 + fit(on ? C.suggestion(c.name) : c.name, nameW) + '  ' + fit(c.run, Math.max(20, W - nameW - 30)) + '  ' + C.gray(last);
+    out.push(on ? lit(text, W) : text);
+  });
+  const pick = s.checks[S.sel.checks] || s.checks[0];
+  out.push('');
+  if (vlen(pick.run) > Math.max(20, W - nameW - 30)) wrapText(pick.run, W - 6).forEach((l) => out.push('  ' + C.text(l)));
+  wrap('When it fails: ' + pick.what, W - 4).forEach((l) => out.push('  ' + C.gray(l)));
+  if (pick.ok === false && !pick.on) out.push('  ' + C.warn(pick.late ? 'It took too long, so it is off.' : 'It failed before Claude changed anything, so it is off. Ask Claude to repair it, then turn it on.'));
+  const foot = ['', ...(s.missing ? para('Not covered: ' + s.missing) : []), working || ' ' + C.claude('enter') + C.gray(s.status === 'found' ? '  run them once and turn them on' : '  run them now') + (s.status === 'found' ? '' : C.gray(' \u00b7 ') + C.claude('space') + C.gray('  on or off')) + C.gray(' \u00b7 /check new looks again')];
+  const room = height - out.length - foot.length;
+  if (pick.ok === false && pick.out && room > 1) pick.out.split('\n').slice(-room).forEach((l) => out.push(C.faint('  \u2502 ') + C.gray(l.replace(/\t/g, '  '))));
+  return [...out, ...foot];
 }
 
 // The places of the map as a tree. Folders without a text of their own join the next name.
@@ -1376,10 +1575,12 @@ function bodyOpen(S) {
 }
 
 const PLACEHOLDER = {
-  project: 'Search projects, or type / for commands',
+  project: 'Project name, or what you want to do, for example: fix the export in my-app',
   model: 'Press 1-5 or enter, or type / for commands',
   launch: 'Press enter to launch, or type / for commands',
   map: 'Enter updates the map, or type / for commands',
+  checks: 'Enter runs the checks, or type / for commands',
+  agents: 'Enter goes back, or type / for commands',
   mapping: 'The session starts by itself',
   profile: 'Space toggles a block, or type / for commands',
   ask: 'For example: fix the login button, it does nothing when i click it',
@@ -1421,6 +1622,7 @@ function renderFrame(S) {
   }
   const msg = S.message ? ['  ' + C.gray('⎿  ') + (S.message.kind === 'err' ? C.err(S.message.text) : S.message.kind === 'ok' ? C.ok(S.message.text) : C.text(S.message.text))] : [];
   if (S.mapJob && !['map', 'mapping', 'launch'].includes(S.screen)) msg.unshift('  ' + C.claude('\u25cf ') + C.gray('Opus is reading the project for its map \u00b7 ' + S.mapJob.read + ' files'));
+  if (S.checkJob && !['checks', 'launch'].includes(S.screen)) msg.unshift('  ' + C.claude('\u25cf ') + C.gray(S.checkJob.kind === 'find' ? 'Opus is looking for the checks of this project' : 'Checks: ' + S.checkJob.note));
   if (S.task) msg.unshift('  ' + C.claude('\u25cf ') + C.gray(S.task));
   const showCursor = inverse(' ');
   let inputLines = [C.text('> ') + (S.input ? S.input + showCursor : showCursor + C.faint(PLACEHOLDER[S.screen] || ''))];
@@ -1434,7 +1636,7 @@ function renderFrame(S) {
   const header = renderHeader(S);
   const fixed = header.length + 1 + msg.length + inputBox.length + under.length;
   const height = Math.max(6, (S.rows || 30) - 1 - fixed);
-  const bodies = { project: bodyProject, model: bodyModel, launch: bodyLaunch, map: bodyMap, mapping: bodyMapping, ask: bodyAsk, busy: bodyBusy, quiz: bodyQuiz, review: bodyReview, profile: bodyProfile, new: bodyNew, open: bodyOpen };
+  const bodies = { project: bodyProject, model: bodyModel, launch: bodyLaunch, map: bodyMap, checks: bodyChecks, agents: bodyAgents, mapping: bodyMapping, ask: bodyAsk, busy: bodyBusy, quiz: bodyQuiz, review: bodyReview, profile: bodyProfile, new: bodyNew, open: bodyOpen };
   let body = bodies[S.screen](S, height);
   if (body.length > height) body = body.slice(0, height);
   return [...header, ...body, '', ...msg, ...inputBox, ...under].map((l) => trunc(l, W));
@@ -1447,11 +1649,13 @@ const HELP = [
   'Usage: bcc [folder] [options]',
   '       bcc audit [folder]                           Anthropic\'s prompt audit of your instructions',
   '       bcc map [folder]                             make or update the project map and print it',
+  '       bcc check [folder]                           run the project checks; the exit code says how it went',
   '       bcc update                                   update Better Claude itself',
   '',
   '  folder               project folder (default: pick in the UI; "." = this folder)',
   '  -m, --model <name>   fable | opus | sonnet | haiku (or a full model ID)',
   '  -e, --effort <lvl>   auto | low | medium | high | xhigh | max',
+  '      --agents "<who>"  the subagents for this session: "review fable xhigh, subagents low"',
   '      --mode <mode>    interactive | autonomous',
   '      --style <style>  normal | exact | team (Fable plans, Opus codes) | research',
   '      --code <mode>    Code Mode, experimental: auto | on | off',
@@ -1467,9 +1671,9 @@ const HELP = [
 ].join('\n');
 
 function parseArgs(argv) {
-  const a = { path: null, model: null, effort: null, mode: null, session: null, yes: false, dryRun: false, style: null, codeMode: null, task: null, minutes: null, auto: false, version: false, help: false, command: null, errors: [] };
-  // "audit", "map" and "update" are commands; use ./audit for a folder with that name.
-  if (['audit', 'map', 'update'].includes(argv[0])) { a.command = argv[0]; argv = argv.slice(1); }
+  const a = { path: null, model: null, effort: null, mode: null, session: null, yes: false, dryRun: false, style: null, codeMode: null, agents: null, task: null, minutes: null, auto: false, version: false, help: false, command: null, errors: [] };
+  // "audit", "map", "check" and "update" are commands; use ./audit for a folder with that name.
+  if (['audit', 'map', 'check', 'update'].includes(argv[0])) { a.command = argv[0]; argv = argv.slice(1); }
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i];
     const next = () => { const v = argv[++i]; if (v === undefined) a.errors.push(x + ' needs a value'); return v; };
@@ -1478,6 +1682,7 @@ function parseArgs(argv) {
       case '-v': case '--version': a.version = true; break;
       case '-m': case '--model': { const v = next(); a.model = resolveModel(v); if (v && !a.model) a.errors.push('Unknown model: ' + v); break; }
       case '-e': case '--effort': { const v = next(); if (v && !EFFORT_VALUES.includes(v)) a.errors.push('Effort must be one of: ' + EFFORT_VALUES.join(', ')); else a.effort = v; break; }
+      case '--agents': { const v = next(); if (v === undefined) break; try { P.parseAgents(v); a.agents = v; } catch (e) { a.errors.push('--agents: ' + e.message); } break; }
       case '--mode': { const v = next(); if (v && !MODE_VALUES.includes(v)) a.errors.push('Mode must be interactive or autonomous'); else a.mode = v; break; }
       case '--style': { const v = next(); if (v && !STYLE_VALUES.includes(v)) a.errors.push('Style must be one of: ' + STYLE_VALUES.join(', ')); else a.style = v; break; }
       case '--code': { const v = next(); if (v && !CODE_VALUES.includes(v)) a.errors.push('Code mode must be auto, on or off'); else a.codeMode = v; break; }
@@ -1572,6 +1777,21 @@ function main() {
     return;
   }
 
+  if (args.command === 'check') {
+    const project = path.resolve(args.path || '.');
+    if (!isDir(project)) { console.error('Not a folder: ' + project); process.exitCode = 1; return; }
+    const now = core.checksState(project);
+    if (now.status !== 'on') { console.error('No checks are on for this project. Open it in bcc and type /check.'); process.exitCode = 1; return; }
+    const call = core.runChecks(project);
+    process.on('SIGINT', () => { call.cancel(); process.exit(130); });
+    call.done.then((state) => {
+      const on = state.checks.filter((c) => c.on);
+      for (const c of on) console.log((c.ok ? '\u2713 ' : '\u00d7 ') + c.name + '  ' + (c.ms / 1000).toFixed(1) + ' s  ' + c.run + (c.ok ? '' : '\n' + c.out));
+      if (on.some((c) => !c.ok)) process.exitCode = 1;
+    }, (e) => { console.error(e.message); process.exitCode = 1; });
+    return;
+  }
+
   const build = (opts) => {
     const { spec } = core.buildLaunch(opts);
     return spec;
@@ -1588,6 +1808,7 @@ function main() {
     const opts = {
       project, model: modelKey, minutes, effort: args.effort || (config.effort || {})[modelKey] || 'auto', mode,
       style: args.style || config.style, codeMode: args.codeMode || config.codeMode, session: args.session || 'new',
+      agents: args.agents ? P.parseAgents(args.agents, config.agents) : config.agents,
       prompt: minutes ? B.message({ prompt: args.task, minutes }, { mode }) : args.task || '',
     };
     if (!st.env.claude && !args.dryRun) { console.error('Claude Code was not found on PATH.'); process.exitCode = 1; return; }
@@ -1655,6 +1876,7 @@ function main() {
         core.rememberProject(opts.project, opts.auto ? undefined : opts.model, opts.session === 'continue' ? undefined : opts.session === 'new' ? opts.prompt || '' : '');
         teardown();
         run(spec, () => {
+          stopChecks(S);
           if (S.mapJob) { S.mapJob.cancel(); S.mapJob = null; } // this process ends now, so a new one takes over
           afterSession(core, opts.project);
         });
@@ -1663,6 +1885,9 @@ function main() {
       redraw: () => redraw(),
       buildGraph: (dir, onLine) => core.buildGraph(dir, onLine),
       buildMap: (dir, onProgress, fresh) => core.buildMap(dir, onProgress, fresh),
+      findChecks: (dir, onProgress) => core.findChecks(dir, onProgress),
+      runChecks: (dir, onProgress, first) => core.runChecks(dir, onProgress, first),
+      toggleCheck: (dir, index) => core.toggleCheck(dir, index),
       update: () => updater.update(),
       restart: () => { teardown(); spawn(process.execPath, [__filename, ...(S.project ? [S.project] : [])], { stdio: 'inherit' }).on('exit', (code) => process.exit(code || 0)); },
       // Hands the terminal to Claude Code, then comes back to this UI.
@@ -1678,6 +1903,7 @@ function main() {
   S.rows = out.rows || 30;
   if (args.mode) S.mode = args.mode;
   if (args.codeMode) S.codeMode = args.codeMode;
+  if (args.agents) S.agents = P.parseAgents(args.agents, S.agents);
   const opened = (args.path || args.task || args.auto) && selectProject(S, path.resolve(args.path || '.'));
   if (args.model) setModel(S, args.model);
   if (args.style) setStyle(S, args.style);
@@ -1693,7 +1919,7 @@ function main() {
   }
 
   if (config.autoUpdate) checkUpdate(S);
-  const clock = setInterval(() => { if (S.screen === 'busy' || S.mapJob) redraw(); }, 250);
+  const clock = setInterval(() => { if (S.screen === 'busy' || S.mapJob || S.checkJob) redraw(); }, 250);
   clock.unref();
   out.write(E + '?25l' + E + '?2004h');
   redraw();
@@ -1713,7 +1939,7 @@ function main() {
     prevLines = 0;
     redraw();
   });
-  process.on('exit', () => { if (S.mapJob) S.mapJob.cancel(); if (!closed) out.write('\r' + E + '?2004l' + E + '?25h'); });
+  process.on('exit', () => { stopChecks(S); if (S.mapJob) S.mapJob.cancel(); if (!closed) out.write('\r' + E + '?2004l' + E + '?25h'); });
 }
 
 module.exports = {

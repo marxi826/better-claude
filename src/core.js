@@ -8,6 +8,8 @@ const { spawn, execFileSync } = require('child_process');
 const profiles = require('./profiles');
 const assistant = require('./assistant');
 const projectMap = require('./map');
+const checks = require('./checks');
+const finder = require('./projects');
 
 const HOME = os.homedir();
 const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
@@ -27,6 +29,7 @@ const DEFAULT_CONFIG = {
   style: 'normal',       // 'normal' | 'exact' | 'team' | 'research' (see profiles.STYLES)
   codeMode: 'auto',      // 'auto' (your own Claude Code setting) | 'on' | 'off'
   effort: {},            // { fable: 'auto' | 'low' | ... }
+  agents: {},            // subagents that differ from the standard: { reviewer: { model: 'fable', effort: 'xhigh' } }
   overrides: {},         // { fable: { 'fable-ownership': false } }
   custom: {},            // { fable: 'extra text' }
   globalCustom: '',
@@ -36,9 +39,12 @@ const DEFAULT_CONFIG = {
   newProjectRoot: path.join(HOME, 'projects'),
   gitInit: true,
   statusLine: true,
+  findProjects: true,    // look for projects in the home folder and the usual places
+  checks: 'auto',        // the project checks: 'auto' (looked for once, run when the user turned them on) | 'off'
   map: 'auto',           // the project map: 'auto' (made before a session that has none) | 'off'
   permissions: 'auto',   // 'auto' (Anthropic's classifier blocks dangerous actions) | 'bypass' (nothing is checked)
   protectSecrets: true,  // Claude cannot read .env files and keys
+  protectWork: true,     // Claude cannot run git commands that throw away work nobody committed
   autoUpdate: true,      // look for a newer Better Claude at the start and install it
   extraArgs: '',
 };
@@ -68,8 +74,8 @@ function writeConfig() {
   fs.renameSync(tmp, configPath());
 }
 
-const SAVABLE = ['model', 'mode', 'style', 'codeMode', 'effort', 'overrides', 'custom', 'globalCustom', 'session', 'importClaudeProjects',
-  'newProjectRoot', 'gitInit', 'statusLine', 'map', 'permissions', 'protectSecrets', 'autoUpdate', 'extraArgs'];
+const SAVABLE = ['model', 'mode', 'style', 'codeMode', 'effort', 'agents', 'overrides', 'custom', 'globalCustom', 'session', 'importClaudeProjects',
+  'newProjectRoot', 'gitInit', 'statusLine', 'map', 'checks', 'findProjects', 'permissions', 'protectSecrets', 'protectWork', 'autoUpdate', 'extraArgs'];
 
 // Several bcc windows can run at the same time and share one file, so take over
 // what another one saved before changing anything.
@@ -184,6 +190,8 @@ function claudeCodeProjects() {
     .filter((p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
 }
 
+const foundProjects = () => finder.findProjects({ home: HOME, extra: [config.newProjectRoot] });
+
 function listProjects() {
   const seen = new Map();
   const add = (p, extra) => {
@@ -196,9 +204,15 @@ function listProjects() {
   };
   for (const pr of config.projects) add(pr.path, { source: 'app', lastOpened: pr.lastOpened, model: pr.model, pinned: !!pr.pinned });
   if (config.importClaudeProjects) for (const p of claudeCodeProjects()) add(p, {});
+  if (config.findProjects) {
+    for (const f of foundProjects()) {
+      const known = seen.has(path.resolve(f.path).toLowerCase());
+      add(f.path, { about: f.about, touched: f.touched, ...(known ? {} : { source: 'found' }) });
+    }
+  }
   const list = [...seen.values()];
   const recency = (x) => Math.max(x.lastOpened || 0, x.lastActive || 0);
-  list.sort((a, b) => (b.pinned - a.pinned) || (recency(b) - recency(a)) || a.name.localeCompare(b.name));
+  list.sort((a, b) => (b.pinned - a.pinned) || (recency(b) - recency(a)) || ((b.touched || 0) - (a.touched || 0)) || a.name.localeCompare(b.name));
   return list;
 }
 
@@ -312,6 +326,19 @@ function buildMap(dir, onProgress, fresh = false) {
   return projectMap.build({ claude, dataDir, dir: path.resolve(dir), onProgress, fresh });
 }
 
+// The project checks, see checks.js. Never throws: a project without checks still opens.
+function checksState(dir) {
+  try { return checks.state(dataDir, dir); } catch { return { status: 'none', checks: [] }; }
+}
+function findChecks(dir, onProgress) {
+  const { claude } = detectEnv();
+  if (!claude) throw new Error('Claude Code was not found on PATH.');
+  const { map } = mapState(dir);
+  return checks.find({ claude, dataDir, dir: path.resolve(dir), onProgress, facts: map ? projectMap.toFacts(map) : '' });
+}
+const toggleCheck = (dir, index) => checks.toggle(dataDir, dir, index);
+const runChecks = (dir, onProgress, first = false) => checks.run({ dataDir, dir: path.resolve(dir), onProgress, first });
+
 // The end of a session: brings the map up to date in the background, so the next session finds a good one.
 // Runs as a process of its own, because this terminal may be closed now. Returns whether it started.
 function mapAfterSession(dir, start = spawn) {
@@ -408,6 +435,7 @@ function projectContext(projectPath) {
     stats: projectStats(dir),
     graph: graphInfo(dir),
     map: mapState(dir),
+    checks: checksState(dir),
     sessions: info.sessions,
     lastActive: info.lastActive,
   };
@@ -448,19 +476,28 @@ function fwd(p) { return p.replace(/\\/g, '/'); }
 const SECRETS = ['.env', '.env.local', '.env.*.local', '.env.production', '.env.development', '.env.staging', '.env.test', '*.pem', '*.key', '*.pfx', '*.p12', '*.keystore', 'id_rsa', 'id_ed25519', 'id_ecdsa',
   'credentials.json', 'secrets.json', 'secrets.yml', 'secrets.yaml', 'secrets.toml'].map((p) => 'Read(//**/' + p + ')');
 
-function sessionSettings({ codeMode, nodePath, mode, researchFile = null }) {
+// Git commands that throw away work nobody committed. Nothing brings it back, so this is a rule and not a matter of judgment.
+// The user can still run them, with "!" in front. A rule sees only the text of a command, so it stops slips, not tricks.
+const LOSES_WORK = ['git reset --hard*', 'git * --hard*', 'git clean *', 'git checkout -- *', 'git checkout .', 'git restore *', 'git stash drop*', 'git stash clear*']
+  .flatMap((c) => ['Bash(' + c + ')', 'PowerShell(' + c + ')']);
+
+function sessionSettings({ codeMode, nodePath, mode, researchFile = null, checksFile = null }) {
   const settings = {};
   if (config.statusLine && nodePath) {
     settings.statusLine = { type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'statusline.js')) + '"', padding: 0, refreshInterval: 30 }; // the time left also counts down while nothing happens
   }
   if (codeMode === 'on' || codeMode === 'off') settings.env = { [CODE_MODE_VAR]: codeMode === 'on' ? '1' : '0' };
-  if (config.protectSecrets) settings.permissions = { deny: SECRETS };
+  const deny = [...(config.protectSecrets ? SECRETS : []), ...(config.protectWork ? LOSES_WORK : [])];
+  if (deny.length) settings.permissions = { deny };
   if (nodePath) {
     const time = (event) => [{ hooks: [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'time-hooks.js')) + '" ' + event, timeout: 10 }] }];
     settings.hooks = { UserPromptSubmit: time('prompt'), PostToolBatch: time('tools') };
     const compact = (event) => [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'compact-hooks.js')) + '" ' + event, timeout: 15 }];
     settings.hooks.PreCompact = [{ hooks: compact('pre') }];
     settings.hooks.SessionStart = [{ matcher: 'compact', hooks: compact('start') }, { matcher: 'clear', hooks: [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'handover.js')) + '" start', timeout: 10 }] }];
+  }
+  if (checksFile && nodePath) {
+    settings.hooks.Stop = [{ hooks: [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'check-hooks.js')) + '" stop "' + fwd(checksFile) + '"', timeout: 600, statusMessage: 'Running the project checks' }] }];
   }
   if (researchFile && nodePath) {
     const hook = (event) => [{ type: 'command', command: '"' + fwd(nodePath) + '" "' + fwd(path.join(SRC, 'research-hooks.js')) + '" ' + event + ' "' + fwd(researchFile) + '"', timeout: 15 }];
@@ -487,7 +524,7 @@ function defaultSources(dir) {
   return parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts[0];
 }
 
-// opts: project, model, effort, mode, style, codeMode, session, and for a session set up by
+// opts: project, model, effort, agents, mode, style, codeMode, session, and for a session set up by
 // the assistant: prompt (the first message), overrides (profile blocks, only for this session),
 // sources (research style: what the project holds) and auto (the assistant also picked the model).
 // minutes: the deadline. The clock starts here.
@@ -500,6 +537,9 @@ function buildLaunch(opts) {
   const style = profiles.styleFor(model.key, opts.style || config.style);
   const cwd = path.resolve(opts.project);
   const research = style === 'research';
+  const own = opts.agents || config.agents || {};
+  const setup = profiles.agentSetup(own);
+  const changed = profiles.agentsIn(model.key, style).filter((k) => setup[k].changed);
   const sources = research ? (typeof opts.sources === 'string' ? opts.sources : defaultSources(cwd)) : undefined;
   const session = opts.session || 'new';
   // A conversation that ran in Code Mode can only be resumed in Code Mode, so never force it off there.
@@ -508,6 +548,9 @@ function buildLaunch(opts) {
   // A conversation that goes on keeps the prompt it started with, so only a new one gets the map.
   const known = session === 'new' && config.map !== 'off' ? mapState(cwd) : null;
   const map = known && known.map ? projectMap.toPrompt(known.map, known) : '';
+  // The checks run when Claude stops, in a new conversation and in one that goes on. Research changes no code.
+  const ready = config.checks !== 'off' && !research && env.node ? checks.active(checksState(cwd)) : [];
+  const elsewhere = session === 'new' && config.findProjects && !projectMap.isProject(cwd) ? finder.toPrompt(foundProjects()) : '';
   const profile = [profiles.composePrompt({
     modelKey: model.key,
     mode,
@@ -516,13 +559,19 @@ function buildLaunch(opts) {
     custom: (config.custom || {})[model.key] || '',
     globalCustom: config.globalCustom || '',
     sources,
-  }), map].filter((t) => t.trim()).join('\n\n');
+    fullSuite: ready.some(checks.isTests),
+    agents: own,
+  }), checks.toPrompt(ready), elsewhere, map].filter((t) => t.trim()).join('\n\n');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const base = path.join(dataDir, 'sessions', stamp + '-' + model.key);
   const promptFile = base + '.prompt.md';
   fs.writeFileSync(promptFile, profile);
 
-  const effort = opts.effort && opts.effort !== 'auto' ? opts.effort : null;
+  const picked = opts.effort && opts.effort !== 'auto' ? opts.effort : null;
+  // CLAUDE_CODE_EFFORT_LEVEL would also win over the levels of the subagents. When the user chose those, the
+  // session gets that level as a flag instead, which counts for the main conversation only.
+  const shellEffort = process.env.CLAUDE_CODE_EFFORT_LEVEL;
+  const effort = picked || (changed.length && profiles.EFFORTS.includes(shellEffort) ? shellEffort : null);
   const firstMessage = (opts.prompt || '').trim();
   const args = [];
   // First, because options that take lists (such as --add-dir) would swallow it. A leading
@@ -532,15 +581,19 @@ function buildLaunch(opts) {
   args.push('--add-dir', path.join(SRC, 'session')); // its skills: /next and /fresh
   if (profile.trim()) args.push('--append-system-prompt-file', promptFile);
   if (effort) args.push('--effort', effort);
-  const agents = profiles.sessionAgents(model.key, style);
-  if (agents) args.push('--agents', JSON.stringify(agents));
+  args.push('--agents', JSON.stringify(profiles.sessionAgents(model.key, style, own)));
   let researchFile = null;
   if (research) {
     researchFile = base + '.research.json';
     fs.writeFileSync(researchFile, JSON.stringify({ project: cwd, since: Date.now(), stateDir: path.join(dataDir, 'sessions') }, null, 2));
     excludeFromGit(cwd, 'research');
   }
-  const settings = sessionSettings({ codeMode, nodePath: env.node, mode, researchFile });
+  let checksFile = null;
+  if (ready.length) {
+    checksFile = base + '.checks.json';
+    fs.writeFileSync(checksFile, JSON.stringify({ project: cwd, checks: checks.fileOf(dataDir, cwd), state: base + '.checks-state.json', print: checks.fingerprint(cwd) }));
+  }
+  const settings = sessionSettings({ codeMode, nodePath: env.node, mode, researchFile, checksFile });
   if (settings) {
     fs.writeFileSync(base + '.settings.json', JSON.stringify(settings, null, 2));
     args.push('--settings', base + '.settings.json');
@@ -559,6 +612,8 @@ function buildLaunch(opts) {
   const timeFile = base + '.time.json';
   fs.writeFileSync(timeFile, JSON.stringify(minutes ? { end: Date.now() + minutes * 60000, total: minutes * 60000 } : {}));
   const shownCodeMode = codeMode === 'auto' ? (userCodeMode() === 'on' ? 'on' : 'off') : codeMode;
+  const others = profiles.otherModel(setup, model.key);
+  const free = (name, key) => !process.env[name] || !!(own.other && own.other[key]); // what the user set outside bcc stays, unless they chose it here too
   const spec = {
     cwd,
     claude: env.claude,
@@ -575,22 +630,26 @@ function buildLaunch(opts) {
     promptTokens: profiles.estimateTokens(profile),
     promptFile,
     mapTokens: profiles.estimateTokens(map),
+    checks: ready.length,
+    agents: changed.map((k) => profiles.AGENTS[k].label.toLowerCase() + ' ' + profiles.agentText(setup[k])),
+    styleLabel: profiles.styleText(style, own).label,
     minutes,
     env: {
-      ...(process.env.CLAUDE_CODE_SUBAGENT_EFFORT ? {} : { CLAUDE_CODE_SUBAGENT_EFFORT: profiles.SUBAGENT_EFFORT }),
+      ...(free('CLAUDE_CODE_SUBAGENT_EFFORT', 'effort') ? { CLAUDE_CODE_SUBAGENT_EFFORT: setup.other.effort } : {}),
       // Under Fable, a subagent without a model of its own would run on Fable too.
-      ...(model.key === 'fable' && !process.env.CLAUDE_CODE_SUBAGENT_MODEL ? { CLAUDE_CODE_SUBAGENT_MODEL: profiles.SUBAGENT_MODEL } : {}),
+      ...(others && free('CLAUDE_CODE_SUBAGENT_MODEL', 'model') ? { CLAUDE_CODE_SUBAGENT_MODEL: profiles.getModel(others).id } : {}),
       // A fork copies the whole conversation and runs at the lead's effort. Without forks Claude can also wait for a subagent.
       ...(process.env.CLAUDE_CODE_FORK_SUBAGENT ? {} : { CLAUDE_CODE_FORK_SUBAGENT: '0' }),
       BETTER_CLAUDE: '1', BETTER_CLAUDE_MODEL: model.name, BETTER_CLAUDE_MODE: mode,
       BETTER_CLAUDE_TIME: timeFile,
       BETTER_CLAUDE_HANDOVER: base + '.handover.md',
+      ...(checksFile ? { BETTER_CLAUDE_CHECKS: base + '.checks-state.json' } : {}),
     },
     addPath: path.join(SRC, 'bin'),
     // Claude Code ranks CLAUDE_CODE_EFFORT_LEVEL above --effort, so an effort picked here
     // would be ignored while it is set. The launcher removes it for this session only.
     unsetEnv: effort ? ['CLAUDE_CODE_EFFORT_LEVEL'] : [],
-    warnings: profiles.compatWarnings({ claudeVersion: env.claudeVersion, modelKey: model.key, codeMode: shownCodeMode }),
+    warnings: profiles.compatWarnings({ claudeVersion: env.claudeVersion, modelKey: model.key, codeMode: shownCodeMode, style, agents: own }),
   };
   return { spec };
 }
@@ -605,7 +664,9 @@ function assist({ project, request, answers, round, current, change, own, follow
   const dir = path.resolve(project);
   const known = config.projects.find((x) => path.resolve(x.path).toLowerCase() === dir.toLowerCase());
   const { map } = config.map === 'off' ? {} : mapState(dir);
-  const facts = assistant.projectFacts(dir, projectStats(dir)) + (map ? '\n\n' + projectMap.toFacts(map) : '');
+  const ready = config.checks === 'off' ? [] : checks.active(checksState(dir));
+  const facts = assistant.projectFacts(dir, projectStats(dir)) + (map ? '\n\n' + projectMap.toFacts(map) : '')
+    + (ready.length ? '\n\nThese checks run by themselves whenever Claude stops after a change: ' + ready.map((c) => c.run + ' (' + c.name + ')').join('; ') : '');
   return assistant.ask({ claude: env.claude, workDir: dataDir, facts, request, answers, round, current, change, own, minutes,
     followup: followup ? { previous: (known && known.lastPrompt) || '' } : null });
 }
@@ -637,6 +698,6 @@ function getState() {
 
 module.exports = {
   VERSION, init, getState, saveConfig, listProjects, createProject, projectContext, rememberProject, detectEnv,
-  buildLaunch, assist, userCodeMode, defaultSources, excludeFromGit, projectStats, graphInfo, buildGraph, mapState, buildMap, mapAfterSession, encodeProjectDir, splitArgs, userEffortDefaults,
+  buildLaunch, assist, userCodeMode, defaultSources, excludeFromGit, projectStats, graphInfo, buildGraph, mapState, buildMap, mapAfterSession, checksState, findChecks, toggleCheck, runChecks, encodeProjectDir, splitArgs, userEffortDefaults,
   _config: () => config,
 };

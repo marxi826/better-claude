@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // Claude Code status line for Better Claude sessions.
-// Shows model, effort, how full the context window is, the time left, the folder, git branch and cost.
+// Shows model, effort, how full the context window is, the time left, the project checks, the folder, git branch and cost.
 // Claude Code pipes a JSON description of the session to stdin on every update.
 const fs = require('fs');
 const path = require('path');
@@ -56,6 +56,15 @@ function bar(pct, width = 12) {
   return '\u2588'.repeat(filled) + c.gray + '\u2591'.repeat(Math.max(0, width - filled));
 }
 
+// How the last run of the project checks went (check-hooks.js). Nothing before the first run.
+function checksText(file = process.env.BETTER_CLAUDE_CHECKS) {
+  let s;
+  try { s = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return ''; }
+  if (s.status === 'running') return c.yellow + 'checks running' + c.reset;
+  if (s.status === 'fail') return c.red + '\u00d7 ' + s.failed.join(', ') + c.reset;
+  return s.status === 'pass' ? c.green + '\u2713 checks' + c.reset : '';
+}
+
 function render(d) {
   const sep = c.gray + '  \u2502  ' + c.reset;
   const out = [];
@@ -79,6 +88,9 @@ function render(d) {
     out.push(left <= 0 ? c.red + 'time is up' + c.reset : (min <= 5 ? c.yellow : c.gray) + (min >= 60 ? Math.floor(min / 60) + 'h ' : '') + (min % 60) + 'm left' + c.reset);
   }
 
+  const checks = checksText();
+  if (checks) out.push(checks);
+
   const dir = (d.workspace && (d.workspace.current_dir || d.workspace.project_dir)) || d.cwd || process.cwd();
   const branch = gitBranch(dir);
   out.push(c.text + path.basename(dir) + c.reset + (branch ? c.gray + ' (' + branch + ')' + c.reset : ''));
@@ -88,7 +100,7 @@ function render(d) {
   return out.join(sep);
 }
 
-module.exports = { render, contextUsage, fmtTokens };
+module.exports = { render, checksText, contextUsage, fmtTokens };
 
 if (require.main === module) {
   let input = '';

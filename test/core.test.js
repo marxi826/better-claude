@@ -154,6 +154,39 @@ test('old session files and message folders are removed', () => {
   assert.deepStrictEqual(['a.message', 'b.prompt.md'].map((f) => fs.existsSync(path.join(sessions, f))), [false, false]);
 });
 
+test('project checks: prompt, hook and status line only when the user turned them on, and never for research', () => {
+  const checks = require('../src/checks');
+  const p = path.join(dir, 'checked');
+  fs.mkdirSync(p);
+  fs.writeFileSync(path.join(p, 'a.js'), '1');
+  const file = checks.fileOf(path.join(dir, 'data'), p);
+  const saved = { approved: 0, missing: '', checks: [{ name: 'tests', run: 'npm test', what: 'x', on: true }] };
+  const look = (opts = {}) => {
+    const { spec } = core.buildLaunch({ project: p, model: 'opus', mode: 'interactive', style: 'normal', ...opts });
+    const hooks = JSON.parse(fs.readFileSync(argAfter(spec, '--settings'), 'utf8')).hooks;
+    return { spec, stop: hooks.Stop, prompt: fs.readFileSync(argAfter(spec, '--append-system-prompt-file'), 'utf8') };
+  };
+  checks.store(file, saved);
+  assert.deepStrictEqual([look().stop, look().spec.checks], [undefined, 0], 'found, but not turned on');
+  checks.store(file, { ...saved, approved: 1 });
+  const on = look();
+  assert.match(on.stop[0].hooks[0].command, /check-hooks\.js" stop ".*\.checks\.json"$/);
+  assert.ok(on.prompt.includes('- tests: npm test') && on.prompt.includes('The full suite runs by itself when you stop.') && !on.prompt.includes('Run the full suite once'));
+  assert.match(on.spec.env.BETTER_CLAUDE_CHECKS, /checks-state\.json$/);
+  assert.ok(look({ session: 'continue' }).stop, 'also in a conversation that goes on');
+  assert.ok(!look({ style: 'research' }).prompt.includes('npm test'));
+  core.saveConfig({ checks: 'off' });
+  assert.strictEqual(look().stop, undefined);
+  core.saveConfig({ checks: 'auto' });
+});
+
+test('a session in the home folder gets the list of projects, one in a project does not', () => {
+  const text = (project) => fs.readFileSync(argAfter(core.buildLaunch({ project, model: 'opus' }).spec, '--append-system-prompt-file'), 'utf8');
+  assert.ok(!text(proj).includes('# Projects on this computer'));
+  const own = require('../src/projects').findProjects({ extra: [core._config().newProjectRoot] });
+  assert.strictEqual(text(os.homedir()).includes('# Projects on this computer'), own.length > 0);
+});
+
 test('team style: Fable leads and an Opus coder is defined; other models ignore it', () => {
   const { spec } = core.buildLaunch({ project: proj, model: 'fable', style: 'team' });
   const agents = JSON.parse(argAfter(spec, '--agents'));
@@ -288,4 +321,30 @@ test('the prepared prompt is remembered per project, for a follow-up', () => {
   assert.strictEqual(core._config().projects.find((x) => x.path === path.resolve(proj)).lastPrompt, 'Build it.');
   core.rememberProject(proj, 'opus', '');
   assert.strictEqual(core._config().projects.find((x) => x.path === path.resolve(proj)).lastPrompt, '', 'a new conversation without a brief clears it');
+});
+
+test('subagents of a launch: saved or for one session, the env for the others, and what the user set outside bcc', () => {
+  const names = ['CLAUDE_CODE_EFFORT_LEVEL', 'CLAUDE_CODE_SUBAGENT_EFFORT', 'CLAUDE_CODE_SUBAGENT_MODEL'];
+  const before = names.map((n) => process.env[n]);
+  names.forEach((n) => delete process.env[n]);
+  try {
+    const go = (o) => { const { spec } = core.buildLaunch({ project: proj, model: 'opus', style: 'normal', effort: 'auto', ...o }); return { spec, agents: JSON.parse(argAfter(spec, '--agents')) }; };
+    core.saveConfig({ agents: { reviewer: { model: 'fable' } } });
+    const a = go({});
+    assert.deepStrictEqual([a.agents.reviewer.model, a.agents.reviewer.effort, a.agents.worker.effort], ['claude-fable-5-2', 'xhigh', 'medium']);
+    assert.deepStrictEqual(a.spec.agents, ['reviewer Fable 5.2 xhigh']);
+    assert.strictEqual(go({ agents: {} }).agents.reviewer.model, 'claude-opus-5-6', 'one session without the saved ones');
+    const b = go({ agents: { other: { model: 'sonnet', effort: 'low' } } }).spec.env;
+    assert.deepStrictEqual([b.CLAUDE_CODE_SUBAGENT_MODEL, b.CLAUDE_CODE_SUBAGENT_EFFORT], ['claude-sonnet-5-6', 'low']);
+    process.env.CLAUDE_CODE_SUBAGENT_EFFORT = 'max';
+    assert.strictEqual(go({}).spec.env.CLAUDE_CODE_SUBAGENT_EFFORT, undefined);
+    assert.strictEqual(go({ agents: { other: { effort: 'low' } } }).spec.env.CLAUDE_CODE_SUBAGENT_EFFORT, 'low');
+    process.env.CLAUDE_CODE_EFFORT_LEVEL = 'high'; // would win over every subagent's level
+    const c = go({}).spec;
+    assert.deepStrictEqual([argAfter(c, '--effort'), c.unsetEnv], ['high', ['CLAUDE_CODE_EFFORT_LEVEL']]);
+    assert.deepStrictEqual(go({ agents: {} }).spec.unsetEnv, []);
+  } finally {
+    names.forEach((n, i) => { if (before[i] === undefined) delete process.env[n]; else process.env[n] = before[i]; });
+    core.saveConfig({ agents: {} });
+  }
 });

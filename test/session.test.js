@@ -28,9 +28,12 @@ test('secrets: .env files and keys are blocked, .env.example is not, and it can 
   const deny = settings(core.buildLaunch({ project: proj, model: 'opus' }).spec).permissions.deny;
   assert.ok(deny.includes('Read(//**/.env)') && deny.includes('Read(//**/*.pem)'));
   assert.ok(!deny.some((r) => r.includes('.env*') || r.includes('example')));
+  assert.ok(['Bash(git * --hard*)', 'PowerShell(git clean *)', 'Bash(git checkout -- *)'].every((r) => deny.includes(r)), 'work that nobody committed is safe too');
   core.saveConfig({ protectSecrets: false });
+  assert.ok(!settings(core.buildLaunch({ project: proj, model: 'opus' }).spec).permissions.deny.some((r) => r.startsWith('Read(')));
+  core.saveConfig({ protectWork: false });
   assert.strictEqual(settings(core.buildLaunch({ project: proj, model: 'opus' }).spec).permissions, undefined);
-  core.saveConfig({ protectSecrets: true });
+  core.saveConfig({ protectSecrets: true, protectWork: true });
 });
 
 test('handover: given once to the next conversation, never when it is old or missing', () => {

@@ -81,7 +81,7 @@ test('default: this folder -> your model -> launch, without the assistant', () =
   assert.strictEqual(S.model, 'sonnet');
   assert.ok(saved.some((p) => p.model === 'sonnet'));
   key(S, 'return');
-  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'sonnet', effort: 'auto', mode: 'interactive', style: 'normal', codeMode: 'auto', session: 'new' });
+  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'sonnet', effort: 'auto', mode: 'interactive', style: 'normal', codeMode: 'auto', session: 'new', agents: {} });
 });
 
 test('a project with a remembered model opens on the launch screen; esc goes back', () => {
@@ -187,7 +187,7 @@ test('assistant: request -> review -> start, without changing the saved settings
   const text = screenText(S).replace(/\s+/g, ' ');
   for (const part of ['Sonnet 5.6', 'effort medium', 'Exact task', 'code mode on', 'Back every progress claim with evidence (added)', 'A small bug fix.', PLAN.prompt]) assert.ok(text.includes(part), 'review shows: ' + part);
   key(S, 'return');
-  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'sonnet', effort: 'medium', mode: 'interactive', style: 'exact', codeMode: 'on', session: 'new', prompt: PLAN.prompt, overrides: PLAN.overrides, auto: true });
+  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'sonnet', effort: 'medium', mode: 'interactive', style: 'exact', codeMode: 'on', session: 'new', agents: {}, prompt: PLAN.prompt, overrides: PLAN.overrides, auto: true });
   assert.strictEqual(saved.length, before, 'a setup for one task must not become the default');
 });
 
@@ -319,7 +319,7 @@ test('your own model: Opus writes the prompt and tunes the profile, for this ses
   for (const part of ['Fable 5.2 · effort high', 'Exact task · for this task, yours is Normal', 'interactive · for this task, yours is autonomous', 'Back every progress claim with evidence (added)', 'A small bug fix.', PLAN.prompt]) assert.ok(text.includes(part), 'review shows: ' + part);
   assert.ok(!text.includes('Sonnet'));
   key(S, 'return');
-  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'fable', effort: 'high', mode: 'interactive', style: 'exact', codeMode: 'auto', session: 'new', prompt: PLAN.prompt, overrides: PLAN.overrides });
+  assert.deepStrictEqual(launched[0], { project: 'C:\\work\\here', model: 'fable', effort: 'high', mode: 'interactive', style: 'exact', codeMode: 'auto', session: 'new', agents: {}, prompt: PLAN.prompt, overrides: PLAN.overrides });
   assert.strictEqual(saved.length, before, 'the tuned profile must not become the default');
   key(S, 'escape');
   assert.deepStrictEqual([S.screen, S.model, S.mode, S.style, S.plan], ['ask', 'fable', 'autonomous', 'normal', null]);
@@ -846,4 +846,102 @@ test('/permissions switches auto and bypass and the block on secret files, and t
   const n = saved.length;
   type(S, '/permissions maybe'); key(S, 'return');
   assert.strictEqual(saved.length, n);
+});
+
+test('project screen: a request leads to its project and is ready to send', () => {
+  const { S, calls } = fakeState();
+  type(S, 'fix the beta login');
+  const items = cli.projectItems(S);
+  assert.deepStrictEqual(items.map((i) => i.name), ['beta', 'This folder', 'alpha', 'New project\u2026', 'Open a folder by path\u2026']);
+  assert.match(screenText(S), /this looks like beta/);
+  key(S, 'return');
+  assert.deepStrictEqual([S.screen, path.basename(S.project), S.input, calls.length], ['ask', 'beta', 'fix the beta login', 0]);
+  key(S, 'return');
+  assert.strictEqual(calls[0].input.request, 'fix the beta login');
+});
+
+test('project screen: in the home folder the projects come first', () => {
+  const { S } = fakeState({ cwd: require('os').homedir() });
+  assert.deepStrictEqual(cli.projectItems(S).map((i) => i.name).slice(0, 3), ['alpha', 'beta', 'Home folder']);
+});
+
+test('checks: found, shown before anything runs, turned on, and switched one by one', async () => {
+  const { S, saved, launched } = fakeState();
+  const list = [{ name: 'tests', run: 'npm test', what: 'the logic is broken', on: true }, { name: 'lint', run: 'npm run lint', what: 'the style is off', on: true }];
+  const done = [];
+  const job = (state) => ({ done: new Promise((r) => done.push(() => r(state))), cancel: () => { S.cancelled = true; } });
+  S.actions.projectContext = (p) => ({ exists: true, path: p, name: 'here', memory: [], memoryTokens: 0, sessions: 0, map: { status: 'small', files: 5 }, checks: { status: 'none', checks: [] } });
+  S.actions.findChecks = () => job({ status: 'found', checks: list, missing: 'The screens.' });
+  S.actions.runChecks = (dir, onProgress, first) => { S.first = first; onProgress({ at: 1, of: 2, name: 'tests' }); return job({ status: 'on', missing: 'The screens.', checks: [{ ...list[0], ok: true, ms: 2100 }, { ...list[1], ok: false, ms: 900, on: false, out: '3 problems' }] }); };
+  S.actions.toggleCheck = (dir, i) => { S.toggled = i; return S.ctx.checks; };
+  key(S, 'return'); // opens the project: Opus starts to look by itself
+  assert.strictEqual(S.checkJob.kind, 'find');
+  done.shift()(); await settle();
+  assert.match(S.message.text, /Opus found 2 checks/);
+  type(S, '/check'); key(S, 'return');
+  assert.match(screenText(S), /will run on your computer without asking[\s\S]*npm test[\s\S]*not run yet[\s\S]*Not covered: The screens/);
+  key(S, 'space');
+  assert.strictEqual(S.toggled, undefined, 'nothing is on before the first run');
+  key(S, 'return');
+  assert.deepStrictEqual([S.first, S.checkJob.kind], [true, 'run']);
+  done.shift()(); await settle();
+  assert.match(S.message.text, /1 check is on/);
+  key(S, 'down');
+  assert.match(screenText(S), /failed before Claude changed anything[\s\S]*3 problems/);
+  key(S, 'space');
+  assert.strictEqual(S.toggled, 1);
+  S.screen = 'launch'; focusRow(S, 'checks');
+  assert.match(screenText(S), /Checks +\u2039 1 on \u203a/);
+  key(S, 'left');
+  assert.ok(saved.some((p) => p.checks === 'off'));
+  for (const rows of [20, 24, 30, 40]) { S.rows = rows; for (const screen of ['launch', 'checks']) { S.screen = screen; assert.ok(cli.renderFrame(S).length < rows, screen + ' fits in ' + rows); } }
+  assert.strictEqual(launched.length, 0);
+});
+
+test('/permissions work off lets git throw work away', () => {
+  const { S, saved } = fakeState();
+  type(S, '/permissions work off'); key(S, 'return');
+  assert.ok(saved.some((p) => p.protectWork === false));
+  assert.match(S.message.text, /lose work can run/);
+});
+
+test('subagents: the row opens the screen, keys change model and effort, and a launch gets them', () => {
+  const { S, saved, launched } = fakeState();
+  key(S, 'return'); type(S, '2'); // this folder, Opus
+  assert.strictEqual(S.screen, 'launch');
+  focusRow(S, 'agents');
+  key(S, 'return');
+  assert.strictEqual(S.screen, 'agents');
+  type(S, '1'); // the reviewer runs on Fable, still at xhigh
+  assert.deepStrictEqual(S.agents, { reviewer: { model: 'fable' } });
+  key(S, 'down'); key(S, 'left'); // the worker: medium -> low
+  assert.deepStrictEqual(saved.at(-1), { agents: { reviewer: { model: 'fable' }, worker: { effort: 'low' } } });
+  const text = () => cli.renderFrame(S).map(cli.strip).join('\n');
+  assert.match(text(), /Reviewer +◆ Fable 5\.2 +xhigh .*changed, standard is Opus 5\.6 xhigh/);
+  assert.match(text(), /Coder .*not in this session/);
+  key(S, 'return');
+  assert.strictEqual(S.screen, 'launch');
+  assert.match(text(), /Agents +your own setup +reviewer Fable 5\.2 xhigh · worker Opus 5\.6 low/);
+  focusRow(S, 'launch'); key(S, 'return');
+  assert.deepStrictEqual(launched[0].agents, S.agents);
+  type(S, '/agents'); key(S, 'return'); S.sel.agents = 0; type(S, '0'); key(S, 'down'); type(S, '0');
+  assert.deepStrictEqual(S.agents, {});
+});
+
+test('/agents and --agents take one line; a wrong word changes nothing', () => {
+  const { S, saved } = fakeState();
+  type(S, '/agents review fable 5.2 on xhigh, subagents high'); key(S, 'return');
+  const high = { effort: 'high' };
+  assert.deepStrictEqual(saved, [{ agents: { reviewer: { model: 'fable' }, worker: high, coder: high, researcher: high, other: high } }]);
+  type(S, '/agents review gpt'); key(S, 'return');
+  assert.strictEqual(S.message.kind, 'err');
+  assert.strictEqual(saved.length, 1);
+  assert.strictEqual(cli.parseArgs(['.', '--agents', 'review fable']).agents, 'review fable');
+  assert.match(cli.parseArgs(['.', '--agents', 'review']).errors[0], /--agents: Say what "review" should get/);
+});
+
+test('the subagent screen fits a low window', () => {
+  const { S } = fakeState();
+  S.rows = 24; S.width = 80; S.screen = 'agents';
+  assert.match(cli.renderFrame(S).map(cli.strip).join('\n'), /Others .*medium/);
 });

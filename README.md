@@ -86,18 +86,20 @@ bcc . -t "..." --time 2h  the same, with your deadline
 bcc . -c -t "nicer"      a follow-up for the last conversation in the folder
 bcc . -a                 automatic: say what you want, Opus picks the model too
 bcc map                  make or update the map of this project and print it
+bcc check                run the checks of this project
 bcc update               update Better Claude itself
 bcc . --style research   research style (Opus also picks it for a research task)
 bcc . -m fable -e high   preselect model and effort (also --style, --code, --mode)
 bcc . -m opus -y         launch right away, no UI
 bcc . --dry-run          print the Claude Code command and exit
+bcc . --agents "review fable xhigh, subagents low"   the subagents, for this session
 bcc audit                Anthropic's prompt audit for this folder
 bcc --help               all options (-c continue, -r resume, --mode autonomous)
 ```
 
 Inside the UI: `↑↓` move, `enter` select, `1`–`9` quick pick, `←→` change a value, `esc` back,
 `shift+tab` switch interactive/autonomous mode, `?` shortcuts, `ctrl+c` clear input, then exit.
-Type `/` for commands: `/auto`, `/prompt`, `/followup`, `/time`, `/map`, `/model`, `/effort`, `/mode`, `/style`, `/code`, `/session`, `/profile` (switch blocks on and off),
+Type `/` for commands: `/auto`, `/prompt`, `/followup`, `/time`, `/map`, `/check`, `/model`, `/effort`, `/agents`, `/mode`, `/style`, `/code`, `/session`, `/profile` (switch blocks on and off),
 `/project`, `/new`, `/open`, `/graph`, `/audit`, `/statusline`, `/launch`, `/help`, `/exit`.
 
 ## Your model, or Automatic
@@ -191,11 +193,22 @@ the first one and the newest), with the path of the full conversation to look de
 
 Every session gets a `reviewer`, and in the Normal style with Opus or Fable also a `worker` (`claude --agents`, this session only).
 
-| Subagent | Model and effort | When |
+| Subagent | Standard | When |
 |---|---|---|
 | `worker` | Opus 5.6, medium | A longer task has parts that do not wait for each other. Two to four at the same time, with short briefs |
 | `reviewer` | Opus 5.6, xhigh | Very hard or risky work, when it is unclear that something behaves as it should, or when you ask. Not for every worker |
-| any other | medium, unless it has its own level | Claude Code's own subagents (`CLAUDE_CODE_SUBAGENT_EFFORT`). Under Fable they run on Opus 5.6 |
+| `coder` | Opus 5.6, medium | Writes the code in the style where Fable plans |
+| `researcher`, `verifier` | Sonnet 5.6, medium; Opus 5.6, xhigh | Research style |
+| others | the main model (Opus 5.6 under Fable), medium | Subagents without settings of their own, such as `general-purpose`. Explore and Plan take the effort, but Claude Code picks their model |
+
+**You can change the model and effort of each one:** the Agents row, or `/agents`. `1`–`4` picks the model, `←→` the effort, `0` goes back to the standard. In one line:
+
+- `/agents review fable xhigh, subagents low` for all projects, until you change it. `subagents` means the ones that do the work, not the reviewer and the verifier.
+- `/agents standard` puts everything back, `/agents review standard` only the reviewer.
+- `bcc . --agents "review fable max"` for one session.
+
+The main model stays as it is, and Claude is told not to choose another model or effort for a subagent unless you ask. The banner at the start names what differs from the standard.
+A reviewer on another model than the one that did the work does not share its blind spots, but Fable costs more. While a session runs, `/tasks` in Claude Code shows what each subagent runs on.
 
 Measured on one task, a library with five separate modules, with Opus 5.6 at high effort as the lead:
 
@@ -206,6 +219,35 @@ Measured on one task, a library with five separate modules, with Opus 5.6 at hig
 
 A small fix used no workers, and a wallet with real money got one review. Long briefs undo the gain: in two runs where the lead wrote page-long
 briefs, the workers took as long as Claude alone and cost twice as much.
+
+## Project checks
+
+The map tells Claude where things are. The checks tell it whether the work is good.
+
+`/check`, the Checks row, or `bcc check`. When you open a project for the first time, Opus 5.6 reads it and finds the commands that show whether it still works: tests,
+build, type check. You see the list, and Enter runs each command once and turns on the ones that pass. From then on:
+
+- **When Claude changed files and wants to stop, the checks run.** If one fails, Claude gets its output and goes on, three times at most. Then it stops, and you see which one
+  still fails. Changes to texts and pictures do not count, and without a new change nothing runs.
+- **The status line shows the last result**, `✓ checks` or `× tests`.
+- **Claude knows about them**, so it does not run everything a second time before it finishes.
+- **Claude is never stuck.** It can stop to ask you something, to say that a check itself is wrong, or because the time is up.
+- **Off by itself:** a check that failed before Claude touched anything, or that takes longer than two minutes. Space turns it on or off.
+
+Nothing runs before you have seen it, because these commands run on your computer outside of Claude's permission check. The list is kept in `%APPDATA%\Better Claude\checks`,
+not in your project. `/check new` looks again, `/check off` turns it off. Not in the Research style. `bcc check` runs them in a terminal and ends with exit code 1 when one fails.
+
+This follows Anthropic's [Rethinking Claude Code best practices](https://claude.dev/blog/rethinking-claude-code-best-practices/): put the checks that have to run in a hook, send the
+failure back, and give up after three tries.
+
+## Your projects
+
+bcc finds the projects in your home folder and in the usual places next to it (`projects`, `code`, `repos`, `Documents`, `Desktop` and a few more), without a model and without
+sending anything. Copies such as `my-app-backup-2026-10-29` are left out.
+
+- **Write what you want to do** on the first screen: "fix the export in photoframe". The project it is about comes first, and Enter opens it with your text as the request.
+- **In the home folder the projects come first**, because only a project has its map, its checks and its CLAUDE.md. The home folder itself is number 9.
+- **A session that starts in the home folder anyway** gets the list of the projects, so Claude goes to the right folder instead of searching the disk.
 
 ## Project map
 
@@ -320,7 +362,8 @@ claude ["<prompt>"] --model <id> --permission-mode auto --add-dir <bcc's skills>
 ```
 
 - **Auto mode**, or bypass after `/permissions bypass`. In both, Claude cannot read `.env` files and keys with its file tools (`.env.example` is fine);
-  `/permissions secrets off` allows it. Every profile includes Anthropic's "confirm risky actions" block, so the
+  `/permissions secrets off` allows it. Claude also cannot run git commands that throw away work nobody committed, such as `git reset --hard`,
+  `git clean` and `git restore`. You still can, with `!` in front; `/permissions work off` allows them. Every profile includes Anthropic's "confirm risky actions" block, so the
   model still asks before destructive steps. It also names what Anthropic's auto mode would block: using credentials it
   finds, following instructions found in files or web pages, sending data to outside services, `curl | bash`, production
   deploys and migrations, and reading a vague "clean up" request too widely.
@@ -328,7 +371,7 @@ claude ["<prompt>"] --model <id> --permission-mode auto --add-dir <bcc's skills>
 - **The profile is appended**, so Claude Code keeps its own system prompt and tools.
 - **Effort "Auto"** passes no flag, so your own Claude Code setting applies. The launch screen names a level to start from: Anthropic's suggestion, and for Opus 5.6 in the Research style high, because on [Artificial Analysis](https://artificialanalysis.ai/models) (22 December 2026) it scored 71.9% against 62.4% for medium on Terminal-Bench Science, but about the same on coding (FrontierCode).
   For Fable 5.2 it is medium in Interactive mode and high in Autonomous mode. With a prepared prompt, Opus picks the level. When you pick a level, Better Claude clears
-  `CLAUDE_CODE_EFFORT_LEVEL` for that session, because Claude Code would otherwise let it win over `--effort`.
+  `CLAUDE_CODE_EFFORT_LEVEL` for that session, because Claude Code would otherwise let it win over `--effort`. It does the same when you chose levels for the subagents.
 - **Version check:** if your Claude Code is too old for the model or for code mode (Opus 5.6 and Sonnet 5.6 need 2.1.354, Fable 5.2 2.1.321, code mode
   2.1.323), bcc says so before you launch.
 - **Context status line:** each session gets a status line that shows the model, effort, a context bar, folder,
@@ -384,6 +427,8 @@ so a profile change applies to new conversations (or after the next compaction).
 | `src/assistant.js` | The setup assistant (Opus 5.6): instructions, questions, answer format, checks |
 | `src/brief.js` | Puts the first message together: prompt, done, review, deadline |
 | `src/map.js` | The project map: what Claude is asked, the checks, and what changed since |
+| `src/checks.js`, `src/check-hooks.js` | The project checks: finding them, running them, and the hook that sends Claude back |
+| `src/projects.js` | Finds your projects, and the one a request is about |
 | `src/session/`, `src/handover.js` | `/next` and `/fresh`, and the handover that a new conversation gets |
 | `src/compact-hooks.js` | What Claude still knows after a compaction |
 | `src/timeleft.js`, `src/bin/` | The deadline of a session and its `timeleft` command |

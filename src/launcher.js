@@ -16,14 +16,16 @@ function banner(spec) {
     bold + spec.model.name + reset,
     'effort ' + bold + spec.effort + reset,
     spec.mode,
-    ...(spec.style === 'team' ? ['Fable plans, Opus codes'] : spec.style === 'exact' ? ['exact task'] : spec.style === 'research' ? ['research'] : []),
+    ...(spec.style === 'team' ? [spec.styleLabel] : spec.style === 'exact' ? ['exact task'] : spec.style === 'research' ? ['research'] : []),
     ...(spec.codeMode === 'on' ? ['code mode'] : []),
     ...(spec.minutes ? ['deadline ' + bold + formatMinutes(spec.minutes) + reset] : []),
     ...(spec.mapTokens ? ['project map'] : []),
+    ...(spec.checks ? [spec.checks + ' check' + (spec.checks === 1 ? '' : 's')] : []),
     'profile ~' + spec.promptTokens + ' tokens',
     spec.permissions === 'auto' ? 'auto mode' : fg('#ff6b80') + 'bypass permissions on' + reset,
   ];
   const notes = [];
+  if ((spec.agents || []).length) notes.push(dim + 'Subagents: ' + spec.agents.join('  ·  ') + reset);
   if (spec.session && spec.session !== 'new') {
     notes.push(dim + 'Resumed conversation: it keeps the system prompt it started with. Profile changes apply after the next compaction.' + reset);
   }

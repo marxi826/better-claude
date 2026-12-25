@@ -178,3 +178,30 @@ test('Opus 5.6: the plan first and one round of tests when you watch, independen
   assert.deepStrictEqual(has({ mode: 'autonomous' }), [false, false, true]);
   assert.deepStrictEqual(has({ mode: 'interactive', style: 'research' }), [true, false, false], 'research checks its claims with the verifier');
 });
+
+test('subagents: the user sets model and effort; the standard is not saved, nonsense is ignored', () => {
+  const p = (t, now) => P.parseAgents(t, now);
+  assert.deepStrictEqual(p('review fable xhigh, subagents low'), { reviewer: { model: 'fable' }, worker: { effort: 'low' }, coder: { effort: 'low' }, researcher: { effort: 'low' }, other: { effort: 'low' } });
+  assert.deepStrictEqual(p('low'), p('subagents low'), 'without a name: the ones that do the work');
+  assert.deepStrictEqual(p('workers: claude-sonnet-5-6 / high'), { worker: { model: 'sonnet', effort: 'high' } });
+  assert.deepStrictEqual(p('reviewer opus xhigh', { reviewer: { model: 'fable' } }), {}, 'back to the standard by hand');
+  assert.deepStrictEqual(p('reviewer standard', { reviewer: { model: 'fable' }, worker: { effort: 'low' } }), { worker: { effort: 'low' } });
+  assert.deepStrictEqual(p('standard', { reviewer: { model: 'fable' }, verifier: { effort: 'max' } }), {});
+  for (const bad of ['', 'review', 'review worker low', 'review huge', 'review fable 5.1']) assert.throws(() => p(bad), Error, bad);
+  assert.deepStrictEqual(P.sessionAgents('opus', 'normal', { reviewer: { model: 'gpt', effort: 7 }, worker: null, x: {} }), P.sessionAgents('opus', 'normal'));
+  const a = P.sessionAgents('sonnet', 'research', { researcher: { model: 'haiku' }, verifier: { effort: 'high' } });
+  assert.deepStrictEqual(['researcher', 'verifier', 'reviewer'].map((k) => a[k].model + ' ' + a[k].effort), ['claude-haiku-5-5 medium', 'claude-opus-5-6 high', 'claude-opus-5-6 xhigh']);
+});
+
+test('the prompt follows the chosen subagents', () => {
+  const t = (style, agents, modelKey = 'fable') => P.composePrompt({ modelKey, style, agents });
+  assert.ok(!t('normal').includes('# Models of the subagents'));
+  assert.ok(t('normal', { reviewer: { effort: 'max' } }).includes('Do not pass a model or an effort yourself'));
+  assert.ok(!t('normal', { coder: { effort: 'low' } }).includes('# Models of the subagents'), 'no coder in this session');
+  assert.ok(t('team').includes('runs on Claude Opus 5.6') && t('team', { coder: { model: 'sonnet' } }).includes('named "coder", which runs on Claude Sonnet 5.6,'));
+  assert.ok(t('normal', {}, 'opus').includes('A worker is as capable as you'));
+  assert.ok(t('normal', { worker: { model: 'haiku' } }, 'opus').includes('A worker runs on Claude Haiku 5.5, a smaller model than you, and has not seen this conversation'));
+  assert.deepStrictEqual([P.styleText('team').label, P.styleText('team', { coder: { model: 'sonnet' } }).label], ['Fable plans, Opus codes', 'Fable plans, Sonnet codes']);
+  const w = (agents) => P.compatWarnings({ claudeVersion: '2.1.300', modelKey: 'haiku', agents }).filter((x) => x.startsWith('Fable'));
+  assert.deepStrictEqual([w({}).length, w({ reviewer: { model: 'fable' } }).length, w({ coder: { model: 'fable' } }).length], [0, 1, 0]);
+});
