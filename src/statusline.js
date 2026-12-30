@@ -62,6 +62,8 @@ function checksText(file = process.env.BETTER_CLAUDE_CHECKS) {
   try { s = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return ''; }
   if (s.status === 'running') return c.yellow + 'checks running' + c.reset;
   if (s.status === 'fail') return c.red + '\u00d7 ' + s.failed.join(', ') + c.reset;
+  if (s.status === 'partial') return c.yellow + s.ran.length + '/' + (s.ran.length + s.open.length) + ' checks' + c.gray + ' \u00b7 not run: ' + s.open.map((p) => p.name).join(', ') + c.reset;
+  if (s.status === 'stale') return c.yellow + 'checks out of date' + c.reset;
   return s.status === 'pass' ? c.green + '\u2713 checks' + c.reset : '';
 }
 

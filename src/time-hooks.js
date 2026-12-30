@@ -35,6 +35,11 @@ function find(text, patterns, not) {
   }
   return null;
 }
+// "no deadline" cancels it only as a clause of its own: not "do not remove the deadline", "a task has no deadline" or
+// "remove the deadline column".
+const CANCEL = new RegExp(CLAUSE + '(?:(?:(?:there is|there\'s|you have|i want|we have|set|with|do it|fix it|finish it|take your time|continue|keep going|keep working|go on|work)\\s+)(?:(?:on )?(?:it|this|that)\\s+)?)?'
+  + '(?:no|without(?: a| any)?|(?:remove|forget|drop|ignore|cancel)(?: about)?(?: the| that| this| my| your)?)\\s+(?:deadline|time limit)'
+  + '(?=\\s*(?:$|[.!?,;:)\\n]|(?:and|so|but|then|please|pls|now|any ?more|this time|today|just|for (?:this|it|now|you|the rest))\\b))', 'i');
 // The time belongs to the thing that is built, not to Claude.
 const PRODUCT = /\b(?:if|when|once|unless|users?|customers?|players?|visitors?|clients?|says?|saying|label|banner|popup)\b/i;
 const FEATURE = /\b(?:add|implement|build|create|show|display|make)\b|\b(?:users?|customers?|players?|visitors?|clients?)\b/i;
@@ -44,7 +49,7 @@ const FEATURE = /\b(?:add|implement|build|create|show|display|make)\b|\b(?:users
 function timeFrom(prompt) {
   const text = String(prompt).replace(/<pasted_content[\s\S]*?<\/pasted_content[^>]*>/g, ' ').replace(/`{3}[\s\S]*?`{3}/g, ' ')
     .replace(/"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`/g, ' x ').trim().replace(/^\/[\w:-]+\s+/, ''); // "/next you have 1 hour"
-  if (/\b(?:no|without (?:a |any )?|remove (?:the |that )?|forget (?:the |that )?|drop (?:the |that )?|ignore (?:the |that )?)\s*(?:deadline|time limit)\b/i.test(text)) return { minutes: 0, add: false };
+  if (CANCEL.test(text)) return { minutes: 0, add: false };
   const more = find(text, [
     CLAUSE + '(?:(?:take|have|use|add|give ' + ME + ')\\s+)?(?:another|an extra|extra)\\s+' + TIME + END,
     SENTENCE + '(?:work|continue|keep going|keep working|go on|spend)\\s+(?:on (?:it|this|that)\\s+)?(?:for\\s+)?(?:another|an extra|extra)\\s+' + TIME + END,
@@ -97,7 +102,7 @@ function onPrompt(prompt, env = process.env, now = Date.now()) {
     setTime(0, { env, now });
     return context('UserPromptSubmit', 'The earlier deadline is over and no longer counts: the user wrote again and wants this done. There is no deadline now.', 'Better Claude: the old deadline is over. Write "you have 30 minutes" to set a new one');
   }
-  const hint = /\d\s*(?:h|hours?|hrs?|m|mins?|minutes?)\b|\b(?:an|another|one) hour\b|\bdeadline\b/i.test(prompt) ? ' If the user gives you a time limit for your own work in this message, and not a time that is part of the task, set it with the command "timeleft 45m".' : '';
+  const hint = /\d\s*(?:h|hours?|hrs?|m|mins?|minutes?)\b|\b(?:an|another|one) hour\b|\bdeadline\b/i.test(prompt) ? ' If the user gives you a time limit for your own work in this message, and not a time that is part of the task, set it with the command "timeleft 45m". If they cancel the time limit, use "timeleft none".' : '';
   if (old.end) return context('UserPromptSubmit', 'Deadline: ' + report(old.end - now) + hint);
   return hint ? context('UserPromptSubmit', hint.trim() + ' Otherwise ignore this note.') : null;
 }

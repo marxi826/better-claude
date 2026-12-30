@@ -147,13 +147,16 @@ to say how much time there is, and to leave the way open. So the first message h
 
 In Autonomous mode the message also says that nobody will answer. When it has a "done", it starts as a
 [`/goal`](https://code.claude.com/docs/en/goal): Claude Code checks after every turn whether the goal is met and sends the model back to work when it is
-not. The Research style has its own hook for that.
+not. The Research style has its own hook for that. Claude Code accepts at most 4,000 characters for a goal. A longer message goes into a file that Claude reads first, and the goal
+keeps the "done" and the deadline.
 
 ### Follow-ups
 
 "Prompts are rarely one-and-done", says the same playbook: the best results came from a second message with clear, specific points. `/followup`,
 `bcc . -c -t "..."`, or "continue last" with the Prompt row prepare that message. If you only write "make it better", Opus asks what bothers you, what to keep and
-how far to go. The conversation continues with the profile it started with.
+how far to go. The conversation continues with the profile it started with. Opus also sees the message that conversation started with, but only when bcc started it and no other conversation came after it.
+
+With "pick from list" (`-r`) a prepared prompt is a follow-up too: you pick the conversation when Claude Code starts, and it gets the message.
 
 ## The deadline during a session
 
@@ -163,13 +166,13 @@ Every session that bcc starts can get, change or lose a deadline while it runs. 
 |---|---|
 | "you have 30 minutes", "deadline 1h", "finish it in 2 hours" | A new deadline from now |
 | "another 30 minutes", "1 more hour" | Added to what is left |
-| "no deadline" | Removed |
+| "no deadline", "remove the deadline" | Removed. Only as an order of its own: "do not remove the deadline" and "a task with no deadline" change nothing |
 | anything else, after the time is up | The old deadline is over, so Claude does not stop early |
 | `!timeleft 45m` (also `+30m`, `none`) | The same without a message to Claude |
 
 A time that belongs to the task, such as "add 1h timeframe", changes nothing. When the wording is unclear, Claude decides and sets the deadline itself.
 A line under your message confirms each change, and the status line shows the time left. Claude is told once when a fifth of the time is left (2 to 10
-minutes) and once when it is up. The deadline stays a request, not a hard stop.
+minutes) and once when it is up. The deadline stays a request, not a hard stop. When it is up, bcc starts no more project checks and does not send a research session back to work. It tells you what is still open.
 
 ## The next task in the same session
 
@@ -207,6 +210,8 @@ Every session gets a `reviewer`, and in the Normal style with Opus or Fable also
 - `/agents standard` puts everything back, `/agents review standard` only the reviewer.
 - `bcc . --agents "review fable max"` for one session.
 
+A block that you switch off in the profile, such as *Always the full version* or the web search of the Research style, is off for the subagents too.
+
 The main model stays as it is, and Claude is told not to choose another model or effort for a subagent unless you ask. The banner at the start names what differs from the standard.
 A reviewer on another model than the one that did the work does not share its blind spots, but Fable costs more. While a session runs, `/tasks` in Claude Code shows what each subagent runs on.
 
@@ -228,8 +233,11 @@ The map tells Claude where things are. The checks tell it whether the work is go
 build, type check. You see the list, and Enter runs each command once and turns on the ones that pass. From then on:
 
 - **When Claude changed files and wants to stop, the checks run.** If one fails, Claude gets its output and goes on, three times at most. Then it stops, and you see which one
-  still fails. Changes to texts and pictures do not count, and without a new change nothing runs.
-- **The status line shows the last result**, `✓ checks` or `× tests`.
+  still fails. Changes to texts and pictures do not count (lockfiles, package lists and skills do), and without a new change nothing runs.
+- **The status line shows the last result**, `✓ checks` or `× tests`. The tick means that every check passed on the files as they are. When there was no time for one, it says
+  `2/3 checks · not run: lint`, and that one runs first next time. When a file changed while they ran, it says `checks out of date`, and they run again.
+- **A changed script waits for you.** `npm test` stays the same when the script behind it changes. So bcc remembers the npm scripts (with pre and post), script files and Makefile
+  behind each check. When one changes, only that check waits, and `/check` shows the old and the new line. Enter allows it. Test code itself is not compared, because it changes all the time.
 - **Claude knows about them**, so it does not run everything a second time before it finishes.
 - **Claude is never stuck.** It can stop to ask you something, to say that a check itself is wrong, or because the time is up.
 - **Off by itself:** a check that failed before Claude touched anything, or that takes longer than two minutes. Space turns it on or off.
@@ -358,12 +366,12 @@ medium effort and counts toward your usage.
 
 ```
 claude ["<prompt>"] --model <id> --permission-mode auto --add-dir <bcc's skills> --append-system-prompt-file <profile>.md
-       [--effort <level>] [--agents <worker | coder | researcher, verifier; and reviewer>] [--settings <session>.json] [--continue | --resume] [extra args]
+       [--effort <level>] [--agents <worker | coder | researcher, verifier; and reviewer>] [--settings <session>.json] [--continue | --resume | --session-id <new id>] [extra args]
 ```
 
 - **Auto mode**, or bypass after `/permissions bypass`. In both, Claude cannot read `.env` files and keys with its file tools (`.env.example` is fine);
   `/permissions secrets off` allows it. Claude also cannot run git commands that throw away work nobody committed, such as `git reset --hard`,
-  `git clean` and `git restore`. You still can, with `!` in front; `/permissions work off` allows them. Every profile includes Anthropic's "confirm risky actions" block, so the
+  `git clean`, `git restore`, `git checkout HEAD -- <file>` and `git switch --discard-changes`. The rules look at the text of a command, so they stop slips, not every possible way. You still can, with `!` in front; `/permissions work off` allows them. Every profile includes Anthropic's "confirm risky actions" block, so the
   model still asks before destructive steps. It also names what Anthropic's auto mode would block: using credentials it
   finds, following instructions found in files or web pages, sending data to outside services, `curl | bash`, production
   deploys and migrations, and reading a vague "clean up" request too widely.

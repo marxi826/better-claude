@@ -4,8 +4,10 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 const profiles = require('./profiles');
+const brief = require('./brief');
 const assistant = require('./assistant');
 const projectMap = require('./map');
 const checks = require('./checks');
@@ -34,7 +36,7 @@ const DEFAULT_CONFIG = {
   custom: {},            // { fable: 'extra text' }
   globalCustom: '',
   session: 'new',        // 'new' | 'continue' | 'resume'
-  projects: [],          // [{ path, lastOpened, model, pinned, lastPrompt }]
+  projects: [],          // [{ path, lastOpened, model, pinned, lastPrompt, lastSession }]
   importClaudeProjects: true,
   newProjectRoot: path.join(HOME, 'projects'),
   gitInit: true,
@@ -167,14 +169,14 @@ function lastSessionInfo(projectPath) {
   const dir = path.join(CLAUDE_DIR, 'projects', encodeProjectDir(projectPath));
   try {
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'));
-    let latest = 0;
+    let latest = 0, latestId = null;
     for (const f of files) {
       const t = fs.statSync(path.join(dir, f)).mtimeMs;
-      if (t > latest) latest = t;
+      if (t > latest) { latest = t; latestId = f.slice(0, -'.jsonl'.length); }
     }
-    return { sessions: files.length, lastActive: latest || null };
+    return { sessions: files.length, lastActive: latest || null, latestId };
   } catch {
-    return { sessions: 0, lastActive: null };
+    return { sessions: 0, lastActive: null, latestId: null };
   }
 }
 
@@ -216,16 +218,24 @@ function listProjects() {
   return list;
 }
 
-// prompt: the message the assistant prepared. A follow-up in the same folder starts from it.
+// prompt: the message the assistant prepared, for the conversation with the id sessionId. A follow-up starts from it, but
+// only while that is still the last conversation in the folder (see previousPrompt).
 const MAX_LAST_PROMPT = 6000;
-function rememberProject(p, model, prompt) {
+function rememberProject(p, model, prompt, sessionId = null) {
   syncConfig();
   const key = path.resolve(p).toLowerCase();
   const existing = config.projects.find((x) => path.resolve(x.path).toLowerCase() === key);
   if (existing) { existing.lastOpened = Date.now(); existing.model = model || existing.model; }
   else config.projects.push({ path: path.resolve(p), lastOpened: Date.now(), model, pinned: false });
-  if (prompt !== undefined) config.projects.find((x) => path.resolve(x.path).toLowerCase() === key).lastPrompt = prompt.slice(0, MAX_LAST_PROMPT);
+  if (prompt !== undefined) Object.assign(config.projects.find((x) => path.resolve(x.path).toLowerCase() === key), { lastPrompt: prompt.slice(0, MAX_LAST_PROMPT), lastSession: sessionId });
   writeConfig();
+}
+
+// The message that the last conversation in a folder started with, or '' when that conversation is another one: started
+// without bcc, or after /clear. No message is better than the wrong one.
+function previousPrompt(dir) {
+  const known = config.projects.find((x) => path.resolve(x.path).toLowerCase() === path.resolve(dir).toLowerCase());
+  return known && known.lastPrompt && known.lastSession && known.lastSession === lastSessionInfo(dir).latestId ? known.lastPrompt : '';
 }
 
 const INVALID_NAME = /[<>:"/\\|?*\x00-\x1f]|^\s|\s$|^\.+$|^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
@@ -337,6 +347,7 @@ function findChecks(dir, onProgress) {
   return checks.find({ claude, dataDir, dir: path.resolve(dir), onProgress, facts: map ? projectMap.toFacts(map) : '' });
 }
 const toggleCheck = (dir, index) => checks.toggle(dataDir, dir, index);
+const approveCheck = (dir, index, id) => checks.approve(dataDir, dir, index, id);
 const runChecks = (dir, onProgress, first = false) => checks.run({ dataDir, dir: path.resolve(dir), onProgress, first });
 
 // The end of a session: brings the map up to date in the background, so the next session finds a good one.
@@ -457,15 +468,18 @@ const commandLength = (claude, args) => [claude, ...args].reduce((n, a) => n + a
 
 // A first message that is too long for the command line goes into a file, and Claude is told to read it. The file has
 // a folder of its own, so that Claude may read this message and not the files of other sessions.
-function messageInFile(message, base) {
+// goal: { done, minutes }, what a /goal says next to the file.
+function messageInFile(message, base, goal) {
   const dir = base + '.message';
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'message.md');
   const command = (message.match(/^\/[\w:-]+\s+/) || [''])[0]; // "/goal ..." stays a command
   fs.writeFileSync(file, message.slice(command.length));
+  if (isGoal(message)) return { dir, text: brief.shortGoal(fwd(file), goal) };
   return { dir, text: command + 'Read the file "' + fwd(file) + '" first, all of it. It is my message to you, too long for the command line. Then do what it says, as if I had written it here.' };
 }
 
+const isGoal = (message) => message.startsWith('/goal ');
 function fwd(p) { return p.replace(/\\/g, '/'); }
 
 // Settings for one session, passed with --settings: the context status line, Code Mode
@@ -478,7 +492,10 @@ const SECRETS = ['.env', '.env.local', '.env.*.local', '.env.production', '.env.
 
 // Git commands that throw away work nobody committed. Nothing brings it back, so this is a rule and not a matter of judgment.
 // The user can still run them, with "!" in front. A rule sees only the text of a command, so it stops slips, not tricks.
-const LOSES_WORK = ['git reset --hard*', 'git * --hard*', 'git clean *', 'git checkout -- *', 'git checkout .', 'git restore *', 'git stash drop*', 'git stash clear*']
+const LOSES_WORK = ['git reset --hard*', 'git * --hard*', ...['clean *', 'restore *', 'stash drop*', 'stash clear*',
+  'checkout -- *', 'checkout * -- *', 'checkout .*', 'checkout HEAD *', // files; a branch name cannot start with a dot
+  ...['checkout -f', 'checkout --force', 'switch -f', 'switch --force', 'switch --discard-changes'].flatMap((c) => { const [verb, flag] = c.split(' '); return [c, c + ' *', verb + ' * ' + flag, verb + ' * ' + flag + ' *']; }),
+].flatMap((c) => ['git ' + c, 'git -C * ' + c])]
   .flatMap((c) => ['Bash(' + c + ')', 'PowerShell(' + c + ')']);
 
 function sessionSettings({ codeMode, nodePath, mode, researchFile = null, checksFile = null }) {
@@ -549,7 +566,10 @@ function buildLaunch(opts) {
   const known = session === 'new' && config.map !== 'off' ? mapState(cwd) : null;
   const map = known && known.map ? projectMap.toPrompt(known.map, known) : '';
   // The checks run when Claude stops, in a new conversation and in one that goes on. Research changes no code.
-  const ready = config.checks !== 'off' && !research && env.node ? checks.active(checksState(cwd)) : [];
+  // One whose script changed waits until the user has looked at it, so the prompt does not promise it.
+  const active = config.checks !== 'off' && !research && env.node ? checks.active(checksState(cwd)) : [];
+  const ready = active.filter((c) => !c.changed);
+  const firstMessage = (opts.prompt || '').trim();
   const elsewhere = session === 'new' && config.findProjects && !projectMap.isProject(cwd) ? finder.toPrompt(foundProjects()) : '';
   const profile = [profiles.composePrompt({
     modelKey: model.key,
@@ -559,9 +579,9 @@ function buildLaunch(opts) {
     custom: (config.custom || {})[model.key] || '',
     globalCustom: config.globalCustom || '',
     sources,
-    fullSuite: ready.some(checks.isTests),
+    fullSuite: ready.some(checks.isTests) && !isGoal(firstMessage),
     agents: own,
-  }), checks.toPrompt(ready), elsewhere, map].filter((t) => t.trim()).join('\n\n');
+  }), checks.toPrompt(ready, isGoal(firstMessage)), elsewhere, map].filter((t) => t.trim()).join('\n\n');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const base = path.join(dataDir, 'sessions', stamp + '-' + model.key);
   const promptFile = base + '.prompt.md';
@@ -572,7 +592,6 @@ function buildLaunch(opts) {
   // session gets that level as a flag instead, which counts for the main conversation only.
   const shellEffort = process.env.CLAUDE_CODE_EFFORT_LEVEL;
   const effort = picked || (changed.length && profiles.EFFORTS.includes(shellEffort) ? shellEffort : null);
-  const firstMessage = (opts.prompt || '').trim();
   const args = [];
   // First, because options that take lists (such as --add-dir) would swallow it. A leading
   // space keeps a message that starts with "-" from being read as an option.
@@ -581,7 +600,7 @@ function buildLaunch(opts) {
   args.push('--add-dir', path.join(SRC, 'session')); // its skills: /next and /fresh
   if (profile.trim()) args.push('--append-system-prompt-file', promptFile);
   if (effort) args.push('--effort', effort);
-  args.push('--agents', JSON.stringify(profiles.sessionAgents(model.key, style, own)));
+  args.push('--agents', JSON.stringify(profiles.sessionAgents(model.key, style, own, { mode, overrides: opts.overrides || (config.overrides || {})[model.key] || {} })));
   let researchFile = null;
   if (research) {
     researchFile = base + '.research.json';
@@ -589,7 +608,7 @@ function buildLaunch(opts) {
     excludeFromGit(cwd, 'research');
   }
   let checksFile = null;
-  if (ready.length) {
+  if (active.length) {
     checksFile = base + '.checks.json';
     fs.writeFileSync(checksFile, JSON.stringify({ project: cwd, checks: checks.fileOf(dataDir, cwd), state: base + '.checks-state.json', print: checks.fingerprint(cwd) }));
   }
@@ -600,9 +619,13 @@ function buildLaunch(opts) {
   }
   if (session === 'continue') args.push('--continue');
   if (session === 'resume') args.push('--resume');
-  args.push(...splitArgs(config.extraArgs));
-  if (firstMessage && commandLength(env.claude || '', args) > (/\.(cmd|bat)$/i.test(env.claude || '') ? MAX_COMMAND.cmd : MAX_COMMAND.exe)) {
-    const { dir, text } = messageInFile(firstMessage, base);
+  // An id of our own, so that a follow-up knows which conversation its first message belongs to.
+  const extra = splitArgs(config.extraArgs);
+  const sessionId = session === 'new' && !extra.some((a) => /^(-c|-r|--continue|--resume|--session-id|--fork-session)(=|$)/.test(a)) ? crypto.randomUUID() : null;
+  if (sessionId) args.push('--session-id', sessionId);
+  args.push(...extra);
+  if (firstMessage && (isGoal(firstMessage) && firstMessage.length - '/goal '.length > brief.MAX_GOAL || commandLength(env.claude || '', args) > (/\.(cmd|bat)$/i.test(env.claude || '') ? MAX_COMMAND.cmd : MAX_COMMAND.exe))) {
+    const { dir, text } = messageInFile(firstMessage, base, { done: opts.done, minutes: opts.minutes });
     args[0] = text;
     args.splice(args.indexOf('--add-dir'), 0, '--add-dir', dir);
   }
@@ -626,6 +649,7 @@ function buildLaunch(opts) {
     session,
     permissions: config.permissions === 'bypass' ? 'bypass' : 'auto',
     firstMessage,
+    sessionId,
     ...(research ? { sources, researchHooks: !!env.node } : {}),
     promptTokens: profiles.estimateTokens(profile),
     promptFile,
@@ -656,19 +680,19 @@ function buildLaunch(opts) {
 
 // Starts the setup assistant for a request in a project. Returns { done, cancel }.
 // own: the user's own setup, when they chose the model. Without it the assistant picks everything.
-// followup: the request is the next message for the last conversation in the folder.
-function assist({ project, request, answers, round, current, change, own, followup, minutes }) {
+// followup: the request is the next message for the last conversation in the folder, or with resume for one that the
+// user picks when Claude Code starts.
+function assist({ project, request, answers, round, current, change, own, followup, resume, minutes }) {
   const env = detectEnv();
   if (!env.claude) throw new Error('Claude Code was not found on PATH.');
   if (!request || !request.trim()) throw new Error('Write what you want to do first.');
   const dir = path.resolve(project);
-  const known = config.projects.find((x) => path.resolve(x.path).toLowerCase() === dir.toLowerCase());
   const { map } = config.map === 'off' ? {} : mapState(dir);
-  const ready = config.checks === 'off' ? [] : checks.active(checksState(dir));
+  const ready = config.checks === 'off' ? [] : checks.active(checksState(dir)).filter((c) => !c.changed);
   const facts = assistant.projectFacts(dir, projectStats(dir)) + (map ? '\n\n' + projectMap.toFacts(map) : '')
     + (ready.length ? '\n\nThese checks run by themselves whenever Claude stops after a change: ' + ready.map((c) => c.run + ' (' + c.name + ')').join('; ') : '');
   return assistant.ask({ claude: env.claude, workDir: dataDir, facts, request, answers, round, current, change, own, minutes,
-    followup: followup ? { previous: (known && known.lastPrompt) || '' } : null });
+    followup: followup ? { previous: resume ? '' : previousPrompt(dir), picked: !!resume } : null });
 }
 
 // Keeps the sessions folder small: prompt, settings and research files older than 14 days go.
@@ -698,6 +722,6 @@ function getState() {
 
 module.exports = {
   VERSION, init, getState, saveConfig, listProjects, createProject, projectContext, rememberProject, detectEnv,
-  buildLaunch, assist, userCodeMode, defaultSources, excludeFromGit, projectStats, graphInfo, buildGraph, mapState, buildMap, mapAfterSession, checksState, findChecks, toggleCheck, runChecks, encodeProjectDir, splitArgs, userEffortDefaults,
+  buildLaunch, assist, userCodeMode, defaultSources, excludeFromGit, projectStats, graphInfo, buildGraph, mapState, buildMap, mapAfterSession, checksState, findChecks, toggleCheck, approveCheck, previousPrompt, runChecks, encodeProjectDir, splitArgs, userEffortDefaults,
   _config: () => config,
 };

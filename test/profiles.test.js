@@ -205,3 +205,16 @@ test('the prompt follows the chosen subagents', () => {
   const w = (agents) => P.compatWarnings({ claudeVersion: '2.1.300', modelKey: 'haiku', agents }).filter((x) => x.startsWith('Fable'));
   assert.deepStrictEqual([w({}).length, w({ reviewer: { model: 'fable' } }).length, w({ coder: { model: 'fable' } }).length], [0, 1, 0]);
 });
+
+test('the subagents follow the profile: a block that is off for the session is off for them', () => {
+  const full = '# Always the full version', web = 'Use the search tool to check';
+  const a = (model, style, overrides) => P.sessionAgents(model, style, {}, { overrides });
+  assert.ok(a('opus', 'normal').worker.prompt.includes(full) && !a('opus', 'normal', { 'general-full': false }).worker.prompt.includes(full));
+  const coder = a('fable', 'team', { 'general-full': false, 'general-no-hardcoding': false }).coder.prompt;
+  assert.ok(a('fable', 'team').coder.prompt.includes(full) && !coder.includes(full) && !coder.includes('hard-code') && !/false/.test(coder.slice(0, 40)));
+  for (const [model, id] of [['opus', 'research-search'], ['fable', 'research-search'], ['sonnet', 'sonnet-search']]) {
+    assert.ok(a(model, 'research').researcher.prompt.includes(web), model);
+    const local = a(model, 'research', { [id]: false }).researcher.prompt;
+    assert.ok(!local.includes(web) && local.includes('Do not search the web'), model);
+  }
+});

@@ -71,12 +71,92 @@ function store(file, saved) {
 }
 const active = (saved) => (saved && saved.approved ? saved.checks.filter((c) => c.on) : []);
 
+// ---------------------------------------------------------------- what a command stands for
+// "npm test" stays the same when someone edits the script behind it. So the user turns on a check together with its
+// definition: the npm scripts it leads to (with pre and post), the script files it names, and the Makefile. When that
+// changes, the check waits until the user has looked again. Test code is not part of it: it changes all the time.
+const SCRIPT_FILE = /\.(?:cmd|bat|ps1|sh)$/i;
+const MAX_TEXT = 4000;
+const sha = (text) => crypto.createHash('sha1').update(text).digest('hex').slice(0, 12);
+const RUNS_SCRIPTS = /(?:^|[\s"'&|;(])(?:npm|pnpm|yarn|bun|run-s|run-p|npm-run-all\d?|concurrently|turbo|nx|lerna|node\s+--run)(?:\.cmd|\.exe)?(?=[\s"'=]|$)/i;
+const wordsOf = (text) => (text.match(/"[^"\n]*"|'[^'\n]*'|[^\s&|;()<>"']+/g) || []).map((w) => w.replace(/^["']|["']$/g, '')).filter(Boolean).slice(0, 400);
+function textOf(file) {
+  try { const st = fs.statSync(file); return st.isFile() && st.size < 500000 ? fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : null; } catch { return null; }
+}
+const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
+// Returns [[name, text], ...], sorted by name. Empty for a command that says everything itself.
+function definition(dir, run) {
+  const root = path.resolve(dir), found = new Map(), dirs = new Set([root]);
+  const add = (name, text) => {
+    if (found.has(name) || found.size >= 60) return;
+    found.set(name, text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + '\n[... ' + sha(text) + ']' : text);
+    visit(text);
+  };
+  const nameOf = (file) => path.relative(root, file).replace(/\\/g, '/') || path.basename(file);
+  function visit(command) {
+    const list = wordsOf(command), npm = RUNS_SCRIPTS.test(command);
+    for (const w of list) { // "cd web && npm test", "npm --prefix web test"
+      const p = path.resolve(root, w.replace(/^--?[\w-]+=/, ''));
+      if (dirs.size < 10 && isDir(p)) dirs.add(p);
+    }
+    for (const d of dirs) {
+      let scripts = {};
+      if (npm) try { scripts = JSON.parse(textOf(path.join(d, 'package.json')).replace(/^\ufeff/, '')).scripts || {}; } catch { /* no npm project */ }
+      const keys = Object.keys(scripts).filter((k) => typeof scripts[k] === 'string');
+      for (const w of list) {
+        const name = w === 't' || w === 'tst' ? 'test' : w;
+        const named = name.length > 1 && name.endsWith('*') ? keys.filter((k) => k.startsWith(name.replace(/\*+$/, ''))) : [name];
+        for (const n of named.flatMap((k) => ['pre' + k, k, 'post' + k])) if (keys.includes(n)) add(nameOf(path.join(d, 'package.json')) + ' ' + n, scripts[n]);
+        for (const file of [w, w + '.cmd', w + '.bat'].filter((f) => SCRIPT_FILE.test(f)).map((f) => path.resolve(d, f))) {
+          const text = textOf(file);
+          if (text !== null) { add(nameOf(file), text); break; }
+        }
+        if (/^(?:make|nmake|mingw32-make|just)(?:\.exe)?$/i.test(w)) {
+          const file = ['GNUmakefile', 'Makefile', 'justfile', '.justfile'].map((f) => path.join(d, f)).find((f) => textOf(f) !== null);
+          if (file) add(nameOf(file), textOf(file));
+        }
+      }
+    }
+  }
+  visit(run);
+  return [...found].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+}
+
+// null while a check still stands for what the user turned on. Else the first difference: { name, was, now, id }.
+// A check from before 2.6.1 has no saved definition, so it waits too when there is a script behind it.
+function changedScript(dir, check) {
+  const was = new Map(check.def || []), list = definition(dir, check.run), now = new Map(list);
+  const name = [...new Set([...was.keys(), ...now.keys()])].find((k) => was.get(k) !== now.get(k));
+  if (name === undefined) return null;
+  const a = (was.get(name) || '').split('\n'), b = (now.get(name) || '').split('\n');
+  let at = 0;
+  while (at < b.length && a[at] === b[at]) at++;
+  return { name, was: was.has(name) ? (a[at] || '').trim() || '(nothing)' : check.def ? '(did not exist)' : '(not saved by the older version)', now: now.has(name) ? (b[at] || '').trim() || '(nothing)' : '(gone)', id: sha(JSON.stringify(list)) };
+}
+
+// The user looked at the change and wants it. id: the definition that was on the screen; a newer one needs another look.
+function approve(dataDir, dir, index, id) {
+  const file = fileOf(dataDir, dir), saved = load(file), check = saved && saved.checks[index];
+  if (check) {
+    const def = definition(dir, check.run);
+    if (sha(JSON.stringify(def)) === id) { check.def = def; store(file, saved); }
+  }
+  return state(dataDir, dir);
+}
+
 // status: none (nobody looked) | empty (nothing fits) | found (the user has not turned them on) | on | off (all switched off) | big (not a project)
 function state(dataDir, dir) {
   if (!M.isProject(dir)) return { status: 'big', checks: [] };
   const saved = load(fileOf(dataDir, dir));
   if (!saved) return { status: 'none', checks: [] };
-  return { ...saved, status: !saved.checks.length ? 'empty' : !saved.approved ? 'found' : active(saved).length ? 'on' : 'off' };
+  // For the screen: script is what a command stands for now, changed what is new since the user turned it on.
+  const list = saved.checks.map((c) => {
+    const script = definition(dir, c.run).map(([name, text]) => name + ': ' + text.trim().split('\n')[0]);
+    const changed = saved.approved ? changedScript(dir, c) : null;
+    return { ...c, ...(script.length ? { script } : {}), ...(changed ? { changed } : {}) };
+  });
+  return { ...saved, checks: list, status: !saved.checks.length ? 'empty' : !saved.approved ? 'found' : active(saved).length ? 'on' : 'off' };
 }
 
 // Opus reads the project and names its checks. facts: what the project map already knows. Returns { done, cancel }.
@@ -142,9 +222,10 @@ function run({ dataDir, dir, first = false, onProgress = () => {} }) {
   if (!saved || !saved.checks.length) throw new Error('This project has no checks yet.');
   let now = null, cancelled = false;
   const done = (async () => {
-    const list = first ? saved.checks : active(saved);
+    const list = first ? saved.checks : active(saved).filter((c) => !changedScript(dir, c));
     for (const [i, check] of list.entries()) {
       onProgress({ at: i + 1, of: list.length, name: check.name });
+      if (first) check.def = definition(dir, check.run); // before it runs, so that a check cannot change its own
       now = start(dir, check, first ? TRIAL : limitFor(check));
       const r = await now.done;
       if (cancelled) return new Promise(() => {});
@@ -160,23 +241,32 @@ function run({ dataDir, dir, first = false, onProgress = () => {} }) {
 }
 
 // ---------------------------------------------------------------- for the session
-// One value for all files a check can depend on. It changes when one of them does. Texts and pictures do not count.
+// All files a check can depend on, as path -> size and time. Texts and pictures do not count, but some files only look
+// like that: lockfiles, lists of packages, and the instructions of skills, agents and commands.
 const NO_CODE = /\.(md|mdx|txt|rst|log)$/i;
-function fingerprint(dir) {
+const COUNTS = /(^|\/)(?:[^/]*\.lock|package-lock\.json|(?:[\w.-]*requirements[\w.-]*|constraints|CMakeLists)\.txt|SKILL\.md|CLAUDE\.md|AGENTS\.md)$|(^|\/)(?:\.claude|requirements)\//i;
+function snapshot(dir) {
+  return new Map(M.listFiles(dir).filter((f) => COUNTS.test(f.path) || (!NO_CODE.test(f.path) && !M.BINARY.test(f.path))).map((f) => [f.path, f.size + '|' + f.time]));
+}
+// One value for a snapshot. It changes when one of the files does.
+function printOf(files) {
   const hash = crypto.createHash('sha1');
-  for (const f of M.listFiles(dir)) if (!NO_CODE.test(f.path) && !M.BINARY.test(f.path)) hash.update(f.path + '|' + f.size + '|' + f.time + '\n');
+  for (const [file, value] of files) hash.update(file + '|' + value + '\n');
   return hash.digest('hex');
 }
+const fingerprint = (dir) => printOf(snapshot(dir));
+const changedFiles = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter((f) => a.get(f) !== b.get(f)).sort();
 
 const isTests = (c) => /\btests?\b/i.test(c.name);
-function toPrompt(list) {
+// goal: the session has a /goal. The model that judges it sees only the conversation, so the results have to be in it.
+function toPrompt(list, goal = false) {
   if (!list.length) return '';
   return [
     '# Checks that run by themselves',
-    'When you stop after changing files, these commands run by themselves in the project folder. If one fails, you get its output and go on. So you do not have to run them all before you finish. While you work, run the part that tells you something about your change.',
+    'When you stop after changing files, these commands run by themselves in the project folder. If one fails, you get its output and go on. ' + (goal ? 'This session has a goal, and it is judged only by what the conversation shows. So when the work is finished, run each of them once yourself and show the result.' : 'So you do not have to run them all before you finish.') + ' While you work, run the part that tells you something about your change.',
     ...list.map((c) => '- ' + c.name + ': ' + c.run),
     'They show that nothing they cover is broken, not that the task is done: look at the result yourself where they cannot. Fix the cause of a failure. Do not change a test or a check only to make it pass, and say it when one is wrong.',
   ].join('\n');
 }
 
-module.exports = { MAX, SLOW, SCHEMA, INSTRUCTIONS, readChecks, fileOf, load, store, active, state, find, toggle, checkEnv, plain, start, tail, limitFor, run, fingerprint, isTests, toPrompt };
+module.exports = { MAX, SLOW, SCHEMA, INSTRUCTIONS, readChecks, fileOf, load, store, active, state, find, toggle, checkEnv, plain, start, tail, limitFor, run, definition, changedScript, approve, snapshot, printOf, changedFiles, fingerprint, isTests, toPrompt };

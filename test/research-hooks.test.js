@@ -100,3 +100,11 @@ test('a hook never breaks the session: bad input gives no output', () => {
   const out = execFileSync(process.execPath, [path.join(__dirname, '..', 'src', 'research-hooks.js'), 'stop', path.join(dir, 'missing.json')], { input: 'not json', encoding: 'utf8' });
   assert.strictEqual(out, '');
 });
+
+test('stopDecision: when the time is up, the open items are reported and Claude is not sent back', () => {
+  const plans = [{ rel: 'p', text: '- [ ] one\n- [ ] two' }];
+  const { output } = H.stopDecision({ input: {}, plans, left: -1 });
+  assert.ok(!output.decision && /time is up.*2 open items: one; two\./.test(output.systemMessage));
+  assert.strictEqual(H.stopDecision({ input: {}, plans, left: 60000 }).output.decision, 'block');
+  assert.strictEqual(H.stopDecision({ input: {}, plans: [], left: -1 }).output, null);
+});

@@ -945,3 +945,45 @@ test('the subagent screen fits a low window', () => {
   S.rows = 24; S.width = 80; S.screen = 'agents';
   assert.match(cli.renderFrame(S).map(cli.strip).join('\n'), /Others .*medium/);
 });
+
+test('resume with a prepared prompt stays resume, as a follow-up without a guess what it was about', async () => {
+  const { S, launched, calls } = fakeState();
+  key(S, 'return'); cli.handleKey(S, '2', {});
+  type(S, '/session resume'); key(S, 'return');
+  type(S, '/prompt'); key(S, 'return');
+  assert.match(screenText(S), /a conversation you pick later/);
+  type(S, 'also dark mode'); key(S, 'return');
+  assert.deepStrictEqual([calls[0].input.followup, calls[0].input.resume], [true, true]);
+  calls[0].resolve({ questions: [], plan: { ...BRIEF, model: 'opus', mode: 'interactive', style: 'normal', overrides: {} } });
+  await settle(); await settle();
+  assert.match(screenText(S), /you pick the conversation when it starts/);
+  type(S, '/session new'); key(S, 'return');
+  assert.strictEqual(S.session, 'resume');
+  key(S, 'return');
+  assert.strictEqual(launched[0].session, 'resume');
+  const A = require('../src/assistant');
+  const input = A.buildInput({ facts: '', request: 'x', followup: { previous: '', picked: true } });
+  assert.ok(input.includes('do not guess') && !input.includes('about the last conversation'));
+});
+
+test('checks: a changed script is shown, and enter allows exactly that one', async () => {
+  const { S } = fakeState();
+  const done = (state) => ({ done: Promise.resolve(state), cancel() {} });
+  const changed = { name: 'package.json test', was: 'node --test', now: 'node --test && node other.js', id: 'abc' };
+  const list = [{ name: 'lint', run: 'npm run lint', what: 'Style.', on: true, ok: true, ms: 10 }, { name: 'tests', run: 'npm test', what: 'A function.', on: true, ok: true, ms: 10, changed }];
+  const clean = { status: 'on', missing: '', checks: [list[0], { ...list[1], changed: undefined }] };
+  let ran = 0; const asked = [];
+  S.actions.projectContext = (p) => ({ exists: true, path: p, name: 'here', memory: [], memoryTokens: 0, sessions: 0, map: { status: 'small', files: 5 }, checks: { status: 'on', missing: '', checks: list } });
+  S.actions.runChecks = () => { ran++; return done(clean); };
+  S.actions.approveCheck = (dir, i, id) => { asked.push([i, id]); return clean; };
+  key(S, 'return'); cli.handleKey(S, '2', {});
+  assert.match(screenText(S), /2 on, 1 waiting/);
+  type(S, '/check'); key(S, 'return');
+  assert.match(screenText(S), /was +package\.json test: node --test/);
+  assert.match(screenText(S), /now +package\.json test: node --test && node other\.js/);
+  for (const rows of [20, 24, 30]) { S.rows = rows; assert.ok(cli.renderFrame(S).length < rows, 'fits in ' + rows); }
+  key(S, 'return');
+  assert.deepStrictEqual([asked, ran], [[[1, 'abc']], 1]);
+  await settle(); await settle();
+  assert.match(S.message.text, /All passed/);
+});
