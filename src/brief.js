@@ -68,11 +68,23 @@ function message({ prompt, done = '', review = 'none', minutes = 0, followup = f
     reviewText(review, followup),
     [
       minutes ? 'You have ' + formatMinutes(minutes) + ' from now (the command timeleft prints what is left). After that I look at the work as it stands.' : '',
-      minutes && usesGoal({ prompt, done }, { mode, style }) ? 'Stop when the time is up, even if the work is not done: the goal then counts as reached.' : '',
+      minutes && usesGoal({ prompt, done }, { mode, style }) ? 'Stop when the time is up, even if the work is not done, and say what is unfinished: the goal then counts as reached.' : '',
       alone ? 'Nobody will answer questions while you work. Decide yourself, leave out any step that needs my approval, and tell me about both at the end.' : '',
     ].filter(Boolean).join(' '),
   ].filter(Boolean).join('\n\n');
-  return usesGoal({ prompt, done }, { mode, style }) && text.length <= MAX_GOAL ? '/goal ' + text : text;
+  return usesGoal({ prompt, done }, { mode, style }) ? '/goal ' + text : text; // one that is too long goes into a file: see shortGoal
+}
+
+// The /goal for a message that is longer than Claude Code accepts. The whole message is in a file. What the goal is
+// judged by stays here, because the model that judges it sees the conversation and no files.
+function shortGoal(file, { done = '', minutes = 0 } = {}) {
+  const end = done.trim(), room = MAX_GOAL - file.length - 900;
+  return '/goal ' + [
+    'Read the file "' + file + '" first, all of it. It is my message to you, too long for a goal. Then do everything it asks, as if I had written it here.',
+    end && 'Done means: ' + (end.length > room ? end.slice(0, room) + ' [... the rest is in the file]' : end),
+    'Show the result that proves it here in the conversation.',
+    minutes ? 'You have ' + formatMinutes(minutes) + ' from now (the command timeleft prints what is left). Stop when the time is up, even if the work is not done, and say what is unfinished: the goal then counts as reached.' : '',
+  ].filter(Boolean).join('\n\n');
 }
 
 // A prompt that is itself a command ("/code-review") stays one.
@@ -80,4 +92,4 @@ function usesGoal({ prompt, done }, { mode, style }) {
   return mode === 'autonomous' && style !== 'research' && !!(done || '').trim() && !prompt.trim().startsWith('/');
 }
 
-module.exports = { REVIEWS, DEADLINES, MAX_MINUTES, MAX_GOAL, parseMinutes, formatMinutes, stepDeadline, message };
+module.exports = { REVIEWS, DEADLINES, MAX_MINUTES, MAX_GOAL, parseMinutes, formatMinutes, stepDeadline, message, shortGoal };

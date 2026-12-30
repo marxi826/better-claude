@@ -348,3 +348,47 @@ test('subagents of a launch: saved or for one session, the env for the others, a
     core.saveConfig({ agents: {} });
   }
 });
+
+test('a long /goal stays a goal: the message goes into a file, what it is judged by stays', () => {
+  const B = require('../src/brief');
+  const prompt = B.message({ prompt: 'x'.repeat(3400), done: 'all tests pass.', review: 'check', minutes: 30 }, { mode: 'autonomous', style: 'normal' });
+  const { spec } = core.buildLaunch({ project: proj, model: 'opus', mode: 'autonomous', prompt, done: 'all tests pass.', minutes: 30 });
+  assert.ok(prompt.length - 6 > B.MAX_GOAL && spec.args[0].length - 6 <= B.MAX_GOAL);
+  assert.ok(spec.args[0].startsWith('/goal Read the file "') && spec.args[0].includes('Done means: all tests pass.') && spec.args[0].includes('30 minutes from now (the command timeleft prints'));
+  const text = fs.readFileSync(spec.args[0].match(/"([^"]+)"/)[1], 'utf8');
+  assert.ok(text.startsWith('xxx') && text.includes('"reviewer" subagent'));
+  assert.ok(spec.args.some((a, i) => a === '--add-dir' && spec.args[i + 1].endsWith('.message')));
+  assert.strictEqual(core.buildLaunch({ project: proj, model: 'opus', prompt: '/goal short' }).spec.args[0], '/goal short');
+});
+
+test('a follow-up gets the first message only of the conversation it belongs to', () => {
+  const p = path.join(dir, 'followed'), store = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects', core.encodeProjectDir(p));
+  fs.mkdirSync(p);
+  const id = (opts) => { const { spec } = core.buildLaunch({ project: p, model: 'opus', ...opts }); assert.strictEqual(spec.args.includes('--session-id'), !!spec.sessionId); return spec.sessionId; };
+  const first = id({});
+  assert.match(first, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  assert.deepStrictEqual([id({ session: 'continue' }), id({ session: 'resume' })], [null, null]);
+  core.saveConfig({ extraArgs: '--session-id abc' });
+  assert.strictEqual(core.buildLaunch({ project: p, model: 'opus' }).spec.sessionId, null, 'yours wins');
+  core.saveConfig({ extraArgs: '' });
+  core.rememberProject(p, 'opus', 'Build it.', first);
+  assert.strictEqual(core.previousPrompt(p), '', 'no conversation yet');
+  try {
+    fs.mkdirSync(store, { recursive: true });
+    fs.writeFileSync(path.join(store, first + '.jsonl'), '{}');
+    assert.strictEqual(core.previousPrompt(p), 'Build it.');
+    fs.writeFileSync(path.join(store, 'other.jsonl'), '{}');
+    fs.utimesSync(path.join(store, 'other.jsonl'), new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+    assert.strictEqual(core.previousPrompt(p), '', 'another conversation came after it');
+  } finally { fs.rmSync(store, { recursive: true, force: true }); }
+});
+
+test('git commands that lose work: the usual forms are blocked, harmless ones are not', () => {
+  const { spec } = core.buildLaunch({ project: proj, model: 'opus' });
+  const rules = JSON.parse(fs.readFileSync(argAfter(spec, '--settings'), 'utf8')).permissions.deny.filter((r) => r.startsWith('Bash(')).map((r) => r.slice(5, -1));
+  // As Claude Code matches: "*" is any text, and one " *" at the end also fits the bare command.
+  const hit = (cmd) => rules.some((r) => new RegExp('^' + r.split('*').map((s) => s.replace(/[.+?^\x24{}()|[\]\\]/g, '\\$&')).join('.*') + '$').test(cmd) || (r.indexOf('*') === r.length - 1 && r.endsWith(' *') && cmd === r.slice(0, -2)));
+  for (const cmd of ['git reset --hard', 'git -C web reset --hard HEAD~1', 'git clean -fd', 'git -C web clean -fd', 'git checkout -- a.js', 'git checkout HEAD -- a.js', 'git checkout main -- a.js', 'git checkout HEAD a.js', 'git checkout .', 'git checkout ./src', 'git checkout -f', 'git checkout -f main',
+    'git checkout main -f', 'git checkout --force main', 'git switch -f main', 'git switch main --discard-changes', 'git switch --discard-changes main', 'git restore a.js', 'git -C web restore .', 'git stash drop', 'git stash clear']) assert.ok(hit(cmd), cmd);
+  for (const cmd of ['git checkout main', 'git checkout -b fix', 'git checkout feature-f', 'git checkout HEAD~2', 'git switch main', 'git switch -c fix', 'git stash', 'git stash pop', 'git status', 'git diff HEAD -- a.js', 'git reset a.js', 'git commit -m "x"']) assert.ok(!hit(cmd), cmd);
+});

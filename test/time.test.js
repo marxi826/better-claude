@@ -95,3 +95,14 @@ test('the command changes the deadline, and the hook script answers in JSON', ()
   assert.match(JSON.parse(js('time-hooks.js', ['prompt'], JSON.stringify({ prompt: 'you have 1 hour' }))).systemMessage, /1 hour/);
   assert.strictEqual(js('time-hooks.js', ['prompt'], 'not json'), '');
 });
+
+test('only a clear order cancels the deadline', () => {
+  for (const text of ['no deadline', 'ok, no deadline please', 'fix the page, no time limit', 'there is no deadline', 'remove the deadline now', 'Forget about the deadline.', 'keep going without a deadline', 'drop that time limit and finish it'])
+    assert.deepStrictEqual(H.timeFrom(text), { minutes: 0, add: false }, text);
+  for (const text of ['Do not remove the deadline', "don't ignore the deadline", 'please never drop the deadline', 'Show a badge when a task has no deadline', 'list the tasks without a deadline', 'remove the deadline column', 'remove the deadline from the card', 'no deadline label on the card', 'if there is no deadline, show a dash'])
+    assert.strictEqual(H.timeFrom(text), null, text);
+  const env = session();
+  setTime(60, { env, now: 0 });
+  assert.match(H.onPrompt('Do not remove the deadline', env, MIN).hookSpecificOutput.additionalContext, /59 minutes left/);
+  assert.strictEqual(msLeft(env, MIN), 59 * MIN);
+});

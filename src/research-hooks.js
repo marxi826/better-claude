@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const { KEEP } = require('./compact-hooks');
+const { msLeft } = require('./timeleft');
 
 const RESEARCH_DIR = 'research';
 // The Opus 5.5 guide: stop after two or three automatic continuations, so a run that is
@@ -50,10 +51,14 @@ function runningTasks(tasks) {
 
 // The Stop decision. state: what this session's earlier stops saw ({ stalls, open }), or null.
 // Returns { output, state }: output is the hook's JSON answer (null lets the turn end).
-function stopDecision({ input = {}, plans = [], state = null }) {
+// left: milliseconds to the deadline, null without one.
+function stopDecision({ input = {}, plans = [], state = null, left = null }) {
   if (runningTasks(input.background_tasks).length) return { output: null, state };
   const open = plans.flatMap((p) => openItems(p.text).map((item) => ({ item, plan: p.rel })));
   if (!open.length) return { output: null, state: null };
+  if (left !== null && left <= 0) {
+    return { output: { systemMessage: 'Better Claude: the time is up, and the research plan still has ' + open.length + ' open item' + (open.length === 1 ? '' : 's') + ': ' + open.slice(0, 8).map((o) => o.item).join('; ') + (open.length > 8 ? '; and ' + (open.length - 8) + ' more' : '') + '.' }, state };
+  }
   const before = state || { stalls: 0, open: Infinity };
   // A stop the model chose itself starts a new count, and so does a continuation that closed an item.
   const progress = !input.stop_hook_active || open.length < before.open;
@@ -99,7 +104,7 @@ function run(event, launch, input) {
   const file = stateFile(launch.stateDir, input.session_id);
   let state = null;
   try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* first stop of this session */ }
-  const { output, state: next } = stopDecision({ input, plans, state });
+  const { output, state: next } = stopDecision({ input, plans, state, left: msLeft() });
   try {
     if (next) fs.writeFileSync(file, JSON.stringify(next));
     else fs.rmSync(file, { force: true });

@@ -326,8 +326,10 @@ function openAsk(S, auto) {
 }
 
 // ---------------------------------------------------------------- assistant
+// A prepared message for "continue last" and for "pick from list" goes to a conversation that exists already.
 // A finished plan stays what it is, whatever the session is set to later. Automatic starts a new conversation.
-const isFollowup = (S) => (S.plan ? S.plan.followup : S.session === 'continue' && !S.auto);
+const isFollowup = (S) => (S.plan ? S.plan.followup : S.session !== 'new' && !S.auto);
+const followedUp = (S) => (S.session === 'resume' ? 'the conversation that you pick when Claude Code starts' : 'the last conversation');
 
 // Leaving /followup without a message puts the session back as it was.
 function endFollowup(S) {
@@ -338,8 +340,8 @@ function endFollowup(S) {
 // Returns false, with the reason on screen, when the prepared message does not go with that session.
 function setSession(S, value) {
   if (S.screen === 'quiz') { say(S, 'Answer the questions first, or press esc.', 'err'); return false; }
-  if (S.plan && S.plan.followup && value !== 'continue') { say(S, 'This message is a follow-up for the last conversation. Go back with esc to write another one.', 'err'); return false; }
-  if (value === 'continue' && !S.plan) S.auto = false; // the request becomes a follow-up
+  if (S.plan && S.plan.followup && value !== S.session) { say(S, 'This message is a follow-up for ' + followedUp(S) + '. Go back with esc to write another one.', 'err'); return false; }
+  if (value !== 'new' && !S.plan) S.auto = false; // the request becomes a follow-up
   S.session = value;
   S.beforeFollowup = null;
   return true;
@@ -368,7 +370,7 @@ function startAssist(S, input) {
     redraw(S);
   };
   try {
-    const call = S.actions.assist({ project: S.project, request: S.request, ...(S.auto ? {} : { own: ownSetup(S) }), ...(isFollowup(S) ? { followup: true } : {}), ...(S.minutes !== null && !input.change ? { minutes: S.minutes } : {}), ...input });
+    const call = S.actions.assist({ project: S.project, request: S.request, ...(S.auto ? {} : { own: ownSetup(S) }), ...(isFollowup(S) ? { followup: true, ...(S.session === 'resume' ? { resume: true } : {}) } : {}), ...(S.minutes !== null && !input.change ? { minutes: S.minutes } : {}), ...input });
     job.cancel = call.cancel;
     return call.done.then(({ questions, plan }) => {
       if (S.job !== job) return; // cancelled
@@ -427,7 +429,7 @@ function applyPlan(S, plan, changed = false) {
     S.effort = { ...before.effort, [plan.model]: plan.effort };
     S.codeMode = plan.codeMode;
   }
-  if (!changed) S.session = followup ? 'continue' : 'new';
+  if (!changed) S.session = !followup ? 'new' : S.session === 'resume' ? 'resume' : 'continue';
   S.scroll = 0;
   S.quiz = null;
   if (S.back[S.back.length - 1] !== 'ask') S.back.push('ask');
@@ -566,7 +568,7 @@ function launchNow(S) {
   S.waiting = false;
   S.actions.launch({
     project: S.project, model: S.model, effort: effortOf(S), mode: S.mode, style: styleOf(S), codeMode: S.codeMode, session: S.session, agents: S.agents,
-    ...(S.plan ? { prompt: promptOf(S), overrides: S.plan.overrides, ...(S.plan.minutes ? { minutes: S.plan.minutes } : {}) } : {}),
+    ...(S.plan ? { prompt: promptOf(S), ...(S.plan.done ? { done: S.plan.done } : {}), overrides: S.plan.overrides, ...(S.plan.minutes ? { minutes: S.plan.minutes } : {}) } : {}),
     ...(S.plan && typeof S.plan.sources === 'string' ? { sources: S.plan.sources } : {}),
     ...(S.plan && S.plan.auto ? { auto: true } : {}),
   });
@@ -627,6 +629,9 @@ function stopChecks(S) {
   S.checkJob = null;
 }
 
+// Those whose script changed since the user turned them on. They wait for another look.
+const changedChecks = (s) => s.checks.filter((c) => c.on && c.changed);
+
 // One job at a time: looking for the checks, or running them.
 function checkJob(S, kind, begin, ready) {
   if (S.checkJob) return;
@@ -640,7 +645,7 @@ function checkJob(S, kind, begin, ready) {
       if (S.checkJob !== job) return;
       S.checkJob = null;
       if (S.ctx) S.ctx.checks = state;
-      S.sel.checks = 0;
+      S.sel.checks = Math.max(0, state.checks.findIndex((c) => c.on && c.changed)); // that one needs an answer
       ready(state);
       redraw(S);
     }).catch(failed);
@@ -654,9 +659,9 @@ const runChecks = (S) => {
   const first = checksOf(S).status === 'found';
   return checkJob(S, 'run', (job) => S.actions.runChecks(S.project, ({ at, of, name }) => { job.note = name + ' (' + at + ' of ' + of + ')'; redraw(S); }, first), (state) => {
     const on = state.checks.filter((c) => c.on);
-    const bad = on.filter((c) => !c.ok);
+    const wait = changedChecks(state).length, bad = on.filter((c) => !c.ok && !c.changed);
     if (first) say(S, on.length ? on.length + ' check' + (on.length === 1 ? ' is' : 's are') + ' on. ' + (on.length === 1 ? 'It runs' : 'They run') + ' when Claude changed files and wants to stop.' : 'None passed, so none is on. Space turns one on anyway.', on.length ? 'ok' : 'err');
-    else say(S, bad.length ? 'Failed: ' + bad.map((c) => c.name).join(', ') : 'All passed.', bad.length ? 'err' : 'ok');
+    else say(S, (bad.length ? 'Failed: ' + bad.map((c) => c.name).join(', ') + '.' : wait ? 'The others passed.' : 'All passed.') + (wait ? ' ' + wait + ' did not run: the script behind it changed.' : ''), bad.length || wait ? 'err' : 'ok');
   });
 };
 
@@ -740,6 +745,7 @@ function runSlash(S, picked) {
       if (rest && rest !== 'new') return say(S, 'Write /check, /check new, /check auto or /check off.', 'err');
       if (!S.project) return say(S, 'Choose a project first.', 'err');
       if (S.screen !== 'checks') go(S, 'checks');
+      if (changedChecks(checksOf(S)).length) S.sel.checks = checksOf(S).checks.findIndex((c) => c.on && c.changed);
       if (rest === 'new' && checksOf(S).status !== 'big') { stopChecks(S); findChecks(S); }
       return undefined;
     }
@@ -941,6 +947,11 @@ const KEYS = {
     if (key.name !== 'return' || state.status === 'big') return;
     if (state.status === 'none' || state.status === 'empty') return findChecks(S);
     if (state.status === 'off') return say(S, 'All are off. Space turns one on.');
+    const pick = state.checks[S.sel.checks];
+    if (pick && pick.on && pick.changed) {
+      S.ctx.checks = S.actions.approveCheck(S.project, S.sel.checks, pick.changed.id);
+      if (checksOf(S).checks[S.sel.checks].changed) return say(S, 'It changed again just now. Look once more.', 'err');
+    } else if (state.checks.every((c) => !c.on || c.changed)) return say(S, 'The script behind it changed. Choose that check to see it.');
     return runChecks(S);
   },
   mapping(S, str, key) {
@@ -1166,7 +1177,7 @@ function bodyAsk(S) {
     ' ' + bold(isFollowup(S) ? 'What should change?' : 'What do you want to do?') + C.gray('   in ' + (S.ctx ? S.ctx.name : '')),
     ...(S.auto
       ? [C.gray(' Automatic: write it in your own words. Opus 5.6 asks what it needs to know,'), C.gray(' picks the model and setup, and writes the prompt. You see it all first.')]
-      : isFollowup(S) ? [C.gray(' Follow-up for the last conversation here. What is not good enough yet, and'), C.gray(' what do you want to keep? Opus 5.6 makes it a clear, specific message.')]
+      : isFollowup(S) ? [C.gray(S.session === 'resume' ? ' Follow-up for a conversation you pick later. What is not good enough yet, and' : ' Follow-up for the last conversation here. What is not good enough yet, and'), C.gray(' what do you want to keep? Opus 5.6 makes it a clear, specific message.')]
       : [C.gray(' Write it in your own words. Opus 5.6 asks what it needs to know, writes the'), C.gray(' prompt and tunes the profile. Your model stays: ') + model(S.model).name + C.gray(' \u00b7 effort ' + effortOf(S) + '.')]),
     '',
     row('enter', 'send it to Opus'),
@@ -1211,7 +1222,7 @@ function bodyReview(S, height) {
   const yours = (now, own) => (S.plan.auto || now === own ? '' : C.gray(' \u00b7 for this task, yours is ') + own);
   const label = (style) => styleShown(S, style).label;
   out.push(line('Model', dot(m) + ' ' + m.name + C.gray(' \u00b7 effort ') + effortOf(S) + (S.plan.before.effort ? yours(effortOf(S), S.plan.before.effort[S.model] || 'auto') : '') + (S.session === 'new' && S.cfg.map !== 'off' && mapOf(S).map ? C.gray(' \u00b7 with the project map') : '')));
-  if (S.plan.followup) out.push(line('Session', 'continues the last conversation' + C.gray(' \u00b7 it keeps the profile it started with')));
+  if (S.plan.followup) out.push(line('Session', (S.session === 'resume' ? 'you pick the conversation when it starts' : 'continues the last conversation') + C.gray(' \u00b7 it keeps the profile it started with')));
   else out.push(line('Style', label(S.style) + (yours(label(S.style), label(S.plan.before.style)) || C.gray(' \u00b7 ' + styleShown(S).hint))));
   out.push(line('Mode', S.mode + yours(S.mode, S.plan.before.mode) + C.gray(' \u00b7 code mode ') + codeModeText(S)
     + (promptOf(S).startsWith('/goal ') ? C.gray(' \u00b7 until done (/goal)') : '')));
@@ -1346,12 +1357,12 @@ function checksText(S) {
   const s = checksOf(S), n = s.checks.length, on = s.checks.filter((c) => c.on);
   if (S.checkJob) return S.checkJob.kind === 'find' ? ['looking\u2026', 'Opus looks for tests and builds \u00b7 enter to look'] : ['running\u2026', S.checkJob.note];
   if (S.cfg.checks === 'off') return ['off', 'nothing runs by itself when Claude is done'];
-  const bad = on.filter((c) => c.ok === false);
+  const wait = changedChecks(s).length, bad = on.filter((c) => c.ok === false && !c.changed);
   return {
     none: ['none yet', 'enter: Opus looks for the tests and builds here'],
     empty: ['none', 'nothing here can be checked by a command \u00b7 enter to see'],
     found: [n + ' found', 'enter to see them and turn them on'],
-    on: [on.length + ' on' + (bad.length ? ', ' + bad.length + ' failed' : ''), 'run by themselves when Claude changed files'],
+    on: [on.length + ' on' + (bad.length ? ', ' + bad.length + ' failed' : '') + (wait ? ', ' + wait + ' waiting' : ''), wait ? 'a script changed \u00b7 enter to look at it' : 'run by themselves when Claude changed files'],
     off: ['all off', 'enter to choose'],
     big: ['not here', 'this is not one project'],
   }[s.status];
@@ -1402,16 +1413,20 @@ function bodyChecks(S, height) {
   s.checks.forEach((c, i) => {
     const on = i === S.sel.checks;
     const last = c.ms === undefined ? 'not run yet' : (c.ok ? C.ok('\u2713 ') : C.err(c.late ? '\u00d7 too slow ' : '\u00d7 ')) + C.gray((c.ms / 1000).toFixed(1) + ' s');
-    const box2 = s.status === 'found' ? '' : c.on ? C.ok('[\u2713] ') : C.gray('[ ] ');
+    const box2 = s.status === 'found' ? '' : c.on && c.changed ? C.warn('[!] ') : c.on ? C.ok('[\u2713] ') : C.gray('[ ] ');
     const text = pointer(on) + box2 + fit(on ? C.suggestion(c.name) : c.name, nameW) + '  ' + fit(c.run, Math.max(20, W - nameW - 30)) + '  ' + C.gray(last);
     out.push(on ? lit(text, W) : text);
   });
   const pick = s.checks[S.sel.checks] || s.checks[0];
   out.push('');
   if (vlen(pick.run) > Math.max(20, W - nameW - 30)) wrapText(pick.run, W - 6).forEach((l) => out.push('  ' + C.text(l)));
+  if (pick.on && pick.changed) {
+    out.push('  ' + C.warn('The script behind it changed since you turned it on, so it does not run.'));
+    for (const [label, text] of [['was', pick.changed.was], ['now', pick.changed.now]]) out.push('  ' + C.gray(label + '  ') + trunc(pick.changed.name + ': ' + text.replace(/\t/g, ' '), W - 8));
+  } else (pick.script || []).slice(0, height < 24 ? 1 : 3).forEach((l) => out.push('  ' + C.faint(trunc(l.replace(/\t/g, ' '), W - 4))));
   wrap('When it fails: ' + pick.what, W - 4).forEach((l) => out.push('  ' + C.gray(l)));
   if (pick.ok === false && !pick.on) out.push('  ' + C.warn(pick.late ? 'It took too long, so it is off.' : 'It failed before Claude changed anything, so it is off. Ask Claude to repair it, then turn it on.'));
-  const foot = ['', ...(s.missing ? para('Not covered: ' + s.missing) : []), working || ' ' + C.claude('enter') + C.gray(s.status === 'found' ? '  run them once and turn them on' : '  run them now') + (s.status === 'found' ? '' : C.gray(' \u00b7 ') + C.claude('space') + C.gray('  on or off')) + C.gray(' \u00b7 /check new looks again')];
+  const foot = ['', ...(s.missing ? para('Not covered: ' + s.missing) : []), working || ' ' + C.claude('enter') + C.gray(s.status === 'found' ? '  run them once and turn them on' : pick.on && pick.changed ? '  allow the new script and run' : '  run them now') + (s.status === 'found' ? '' : C.gray(' \u00b7 ') + C.claude('space') + C.gray('  on or off')) + C.gray(' \u00b7 /check new looks again')];
   const room = height - out.length - foot.length;
   if (pick.ok === false && pick.out && room > 1) pick.out.split('\n').slice(-room).forEach((l) => out.push(C.faint('  \u2502 ') + C.gray(l.replace(/\t/g, '  '))));
   return [...out, ...foot];
@@ -1786,8 +1801,8 @@ function main() {
     process.on('SIGINT', () => { call.cancel(); process.exit(130); });
     call.done.then((state) => {
       const on = state.checks.filter((c) => c.on);
-      for (const c of on) console.log((c.ok ? '\u2713 ' : '\u00d7 ') + c.name + '  ' + (c.ms / 1000).toFixed(1) + ' s  ' + c.run + (c.ok ? '' : '\n' + c.out));
-      if (on.some((c) => !c.ok)) process.exitCode = 1;
+      for (const c of on) console.log(c.changed ? '! ' + c.name + '  did not run: the script behind it changed (' + c.changed.name + '). Look at it in bcc with /check.' : (c.ok ? '\u2713 ' : '\u00d7 ') + c.name + '  ' + (c.ms / 1000).toFixed(1) + ' s  ' + c.run + (c.ok ? '' : '\n' + c.out));
+      if (on.some((c) => !c.ok || c.changed)) process.exitCode = 1;
     }, (e) => { console.error(e.message); process.exitCode = 1; });
     return;
   }
@@ -1818,7 +1833,7 @@ function main() {
       console.log('# profile: ' + spec.promptFile + ' (~' + spec.promptTokens + ' tokens)');
       return;
     }
-    core.rememberProject(project, modelKey, opts.session === 'continue' ? undefined : opts.session === 'new' ? opts.prompt : '');
+    core.rememberProject(project, modelKey, opts.session === 'new' ? opts.prompt : undefined, spec.sessionId);
     run(spec, () => afterSession(core, project));
     return;
   }
@@ -1873,7 +1888,7 @@ function main() {
         try { spec = build(opts); } catch (e) { say(S, e.message, 'err'); return; }
         // Automatic picks a model for one task; that is not the project's usual model.
         // The first message stays the start of a follow-up, also after an earlier follow-up.
-        core.rememberProject(opts.project, opts.auto ? undefined : opts.model, opts.session === 'continue' ? undefined : opts.session === 'new' ? opts.prompt || '' : '');
+        core.rememberProject(opts.project, opts.auto ? undefined : opts.model, opts.session === 'new' ? opts.prompt || '' : undefined, spec.sessionId);
         teardown();
         run(spec, () => {
           stopChecks(S);
@@ -1888,6 +1903,7 @@ function main() {
       findChecks: (dir, onProgress) => core.findChecks(dir, onProgress),
       runChecks: (dir, onProgress, first) => core.runChecks(dir, onProgress, first),
       toggleCheck: (dir, index) => core.toggleCheck(dir, index),
+      approveCheck: (dir, index, id) => core.approveCheck(dir, index, id),
       update: () => updater.update(),
       restart: () => { teardown(); spawn(process.execPath, [__filename, ...(S.project ? [S.project] : [])], { stdio: 'inherit' }).on('exit', (code) => process.exit(code || 0)); },
       // Hands the terminal to Claude Code, then comes back to this UI.

@@ -261,10 +261,11 @@ function projectFacts(dir, stats) {
   return lines.join('\n').slice(0, 4000);
 }
 
-// round: how many rounds of questions the user has answered. followup: { previous } or null.
+// round: how many rounds of questions the user has answered. followup: { previous, picked } or null. picked: the user
+// chooses the conversation from a list when Claude Code starts, so nobody knows yet which one it is.
 function buildInput({ facts, request, answers = [], round = answers.length ? MAX_ROUNDS : 0, current = null, change = '', own = null, followup = null, minutes = null }) {
   const parts = ['<project>\n' + facts + '\n</project>', '<request>\n' + request.trim() + '\n</request>'];
-  if (followup) parts.push('<followup>\n' + (followup.previous ? '<previous>\n' + followup.previous.trim() + '\n</previous>\n' : '') + 'The request is about the last conversation in this folder. It keeps its setup: write only the next message.\n</followup>');
+  if (followup) parts.push('<followup>\n' + (followup.previous ? '<previous>\n' + followup.previous.trim() + '\n</previous>\n' : '') + (followup.picked ? 'The request is about an earlier conversation in this folder, which the user picks from a list later. You do not know what it was about, so do not guess: use only the request and the answers.' : 'The request is about the last conversation in this folder.') + ' It keeps its setup: write only the next message.\n</followup>');
   if (answers.length) parts.push('<answers>\n' + answers.map((a) => a.question + '\n' + a.answer).join('\n\n') + '\n</answers>');
   if (current) parts.push('<current>\n' + JSON.stringify(current) + '\n</current>');
   if (change) parts.push('<change>\n' + change.trim() + '\n</change>');
